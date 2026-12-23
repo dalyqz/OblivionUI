@@ -1,6 +1,6 @@
 # Where each block goes
 
-Paste each block on a new line directly under the quoted line.
+Paste each block on a new line directly under the quoted line. These replace the earlier blocks, so paste into a clean original or just use the finished files.
 
 ## Library.lua: Core settings
 
@@ -19,7 +19,9 @@ do
         Glass = false,
         Blur = false,
         Background = "None",
-        Gradient = false,
+        GradientText = false,
+        GradientOutline = false,
+        GlassLevel = 8,
         GradientA = Color3.fromRGB(80, 160, 255),
         GradientB = Color3.fromRGB(170, 80, 255),
         Outline = "None",
@@ -27,7 +29,6 @@ do
         OutlineSpeed = 220,
         OutlineLength = 110,
     }
-    Library.FxStrokes = {}
     Library.FxServices = { Lighting = Lighting, Http = Http }
 
     function Library:FxSequence()
@@ -36,57 +37,111 @@ do
 end
 ```
 
-## Library.lua: Gradient text and outlines
+## Library.lua: Gradient text and gradient outlines
 
 Put this just under the line `local ActiveTabTweens = setmetatable({}, { __mode = "k" })`
 
 ```lua
 do
-    local OldAddOutline = Library.AddOutline
-    function Library:AddOutline(Frame: GuiObject)
-        local Outline, Shadow = OldAddOutline(self, Frame)
-        table.insert(Library.FxStrokes, Outline)
-        return Outline, Shadow
+    local Strokes = setmetatable({}, { __mode = "k" })
+    local Texts = setmetatable({}, { __mode = "k" })
+
+    local function Sample(Object)
+        local Main = Library.Window and Library.Window.MainFrame
+        if not Main then return Library.Fx.GradientA end
+
+        local Alpha = (Object.AbsolutePosition.X - Main.AbsolutePosition.X) / math.max(Main.AbsoluteSize.X, 1)
+        return Library.Fx.GradientA:Lerp(Library.Fx.GradientB, math.clamp(Alpha, 0, 1))
     end
 
-    local function SetGradient(Target, Enabled)
-        local Gradient = Target:FindFirstChild("FxGradient")
-        if not Enabled then
-            if Gradient then Gradient:Destroy() end
+    local function Paint(Object, Data)
+        local Property = Data.Property
+        local Base = Property == "Color" and Library.Scheme.OutlineColor or Library.Scheme.FontColor
+        local Current = Object[Property]
+        local White = Color3.new(1, 1, 1)
+
+        --// Buttons and boxes with a fill would have it tinted by a gradient, so only their text is coloured
+        if Property == "TextColor3" and Object.BackgroundTransparency < 0.99 then
+            if Data.Gradient then Data.Gradient.Enabled = false end
+            if Current == Base or Current == White or Current == Data.Painted then
+                Data.Painted = Sample(Object)
+                Object[Property] = Data.Painted
+            end
             return
         end
 
-        Gradient = Gradient or New("UIGradient", { Name = "FxGradient", Parent = Target })
-        Gradient.Color = Library:FxSequence()
+        local Owned = Current == Base or Current == White or Current == Data.Painted
+        if not Data.Gradient then
+            Data.Gradient = New("UIGradient", { Name = "FxGradient", Parent = Object })
+        end
+        Data.Gradient.Color = Library:FxSequence()
+        Data.Gradient.Enabled = Owned
+        if Owned and Current ~= White then
+            Object[Property] = White
+        end
+    end
+
+    local function Track(Store, Object, Property)
+        local Data = Store[Object]
+        if not Data then
+            Data = { Property = Property }
+            Store[Object] = Data
+            Data.Connection = Object:GetPropertyChangedSignal(Property):Connect(function()
+                if Store[Object] == Data and Object[Property] ~= Color3.new(1, 1, 1) and Object[Property] ~= Data.Painted then
+                    Paint(Object, Data)
+                end
+            end)
+        end
+        Paint(Object, Data)
+    end
+
+    local function Release(Store)
+        for Object, Data in Store do
+            Data.Connection:Disconnect()
+            if Data.Gradient then Data.Gradient:Destroy() end
+            Store[Object] = nil
+
+            local Theme = Library.Registry[Object]
+            local Index = Theme and Theme[Data.Property]
+            if typeof(Index) == "string" and Library.Scheme[Index] then
+                Object[Data.Property] = Library.Scheme[Index]
+            end
+        end
+    end
+
+    local function Consider(Object)
+        local Theme = Library.Registry[Object]
+        if not Theme then return end
+
+        if Object:IsA("UIStroke") then
+            if Library.Fx.GradientOutline and Theme.Color == "OutlineColor" and Object.ApplyStrokeMode == Enum.ApplyStrokeMode.Border then
+                Track(Strokes, Object, "Color")
+            end
+        elseif Object:IsA("TextLabel") or Object:IsA("TextButton") or Object:IsA("TextBox") then
+            if Library.Fx.GradientText and Theme.TextColor3 == "FontColor" and not Object:FindFirstChild("IconPadding") then
+                Track(Texts, Object, "TextColor3")
+            end
+        end
     end
 
     function Library:RefreshGradients()
-        local Enabled = Library.Fx.Gradient
+        if not Library.Fx.GradientOutline then Release(Strokes) end
+        if not Library.Fx.GradientText then Release(Texts) end
 
-        for _, Stroke in Library.FxStrokes do
-            local Theme = Library.Registry[Stroke]
-            if not Theme or typeof(Theme.Color) == "function" then continue end
-
-            Theme.Color = Enabled and "WhiteColor" or "OutlineColor"
-            Stroke.Color = Enabled and Library.Scheme.WhiteColor or Library.Scheme.OutlineColor
-            SetGradient(Stroke, Enabled)
+        for _, Object in Library.ScreenGui:GetDescendants() do
+            Consider(Object)
         end
+    end
 
-        local Parts = Library.FxParts
-        if not Parts then return end
-
-        for _, Root in { Parts.TitleHolder, Parts.Tabs } do
-            for _, Label in Root:GetDescendants() do
-                if Label:IsA("TextLabel") and not Label:FindFirstChild("IconPadding") then
-                    SetGradient(Label, Enabled)
-                end
-            end
-        end
+    function Library:SetupGradients()
+        Library:GiveSignal(Library.ScreenGui.DescendantAdded:Connect(function(Object)
+            task.defer(Consider, Object)
+        end))
     end
 end
 ```
 
-## Library.lua: Animated outline (orb / zap)
+## Library.lua: Animated outline (zap / sweep)
 
 Put this just under the line `local CurrentMenu`
 
@@ -140,44 +195,52 @@ do
             New("UICorner", { CornerRadius = UDim.new(1, 0), Parent = Lines[Index] })
         end
 
-        local Orb = New("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(8, 8), Parent = Layer })
-        New("UICorner", { CornerRadius = UDim.new(1, 0), Parent = Orb })
-        local Glow = New("UIStroke", { Thickness = 5, Transparency = 0.65, Parent = Orb })
+        local Sweep = New("UIStroke", { Color = "WhiteColor", Thickness = 2, Enabled = false, Parent = MainFrame })
+        Library.Registry[Sweep] = nil
+        local Band = New("UIGradient", {
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.34, 1),
+                NumberSequenceKeypoint.new(0.5, 0),
+                NumberSequenceKeypoint.new(0.66, 1),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+            Parent = Sweep,
+        })
 
         local Head = 0
         Library:GiveSignal(RunService.RenderStepped:Connect(function(Delta)
             local Fx = Library.Fx
-            Layer.Visible = Fx.Outline ~= "None" and MainFrame.Visible
+            Layer.Visible = Fx.Outline == "Zap" and MainFrame.Visible
+            Sweep.Enabled = Fx.Outline == "Sweep"
+            if Sweep.Enabled then
+                Sweep.Color = Fx.OutlineColor
+                Band.Rotation = (os.clock() * Fx.OutlineSpeed * 0.6) % 360
+            end
             if not Layer.Visible then return end
 
             local Size = MainFrame.AbsoluteSize / Library.DPIScale
             local Radius = math.min(Library.CornerRadius, Size.Y / 2)
-            local Zap = Fx.Outline == "Zap"
             Head += Fx.OutlineSpeed * Delta
 
             local Step = Fx.OutlineLength / Segments
             local Previous = PerimeterPoint(Head, Size.X, Size.Y, Radius)
             for Index, Line in Lines do
                 local Point = PerimeterPoint(Head - Index * Step, Size.X, Size.Y, Radius)
-                if Zap and Index < Segments then
+                if Index < Segments then
                     Point += Vector2.new(math.random(-4, 4), math.random(-4, 4))
                 end
 
                 local Difference = Previous - Point
                 local Middle = (Previous + Point) / 2
                 Line.Position = UDim2.fromOffset(Middle.X, Middle.Y)
-                Line.Size = UDim2.fromOffset(Difference.Magnitude + 1, Zap and 2 or 3)
+                Line.Size = UDim2.fromOffset(Difference.Magnitude + 1, 2)
                 Line.Rotation = math.deg(math.atan2(Difference.Y, Difference.X))
                 Line.BackgroundColor3 = Fx.OutlineColor
                 Line.BackgroundTransparency = (Index - 1) / Segments
                 Previous = Point
             end
 
-            local Front = PerimeterPoint(Head, Size.X, Size.Y, Radius)
-            Orb.Visible = not Zap
-            Orb.Position = UDim2.fromOffset(Front.X, Front.Y)
-            Orb.BackgroundColor3 = Fx.OutlineColor
-            Glow.Color = Fx.OutlineColor
         end))
     end
 end
@@ -189,41 +252,53 @@ Put this just under the line `local TooltipMeasureId = 0`
 
 ```lua
 do
-    local Originals = setmetatable({}, { __mode = "k" })
+    local Tracked = setmetatable({}, { __mode = "k" })
 
-    local function IsSurface(Object)
-        if not (Object:IsA("Frame") or Object:IsA("ScrollingFrame")) then return false end
-        local Size = Object.AbsoluteSize
-        return Size.X > 100 and Size.Y >= 30
+    local function Level()
+        local Fx = Library.Fx
+        if Fx.Glass then return Fx.GlassLevel / 15 end
+        return Fx.Background ~= "None" and 0.35 or 0
+    end
+
+    local function Apply(Object, Data)
+        --// Controls fade less than panels so they stay readable
+        local Amount = Level() * (Data.Control and 0.7 or 1)
+        Data.Applied = Data.Original + (1 - Data.Original) * Amount
+        Object.BackgroundTransparency = Data.Applied
+    end
+
+    local function Consider(Object)
+        if Tracked[Object] or not Object:IsA("GuiObject") or Object.Name:sub(1, 2) == "Fx" then return end
+
+        local Parts = Library.FxParts
+        if Object.Parent == Parts.Tabs then return end
+
+        local Theme = Library.Registry[Object]
+        local Index = Theme and Theme.BackgroundColor3
+        if not (Index == "MainColor" or Index == "BackgroundColor" or typeof(Index) == "function") then return end
+
+        local Data = { Control = Index == "MainColor", Original = Object.BackgroundTransparency }
+        Tracked[Object] = Data
+        Apply(Object, Data)
+
+        Library:GiveSignal(Object:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
+            if math.abs(Object.BackgroundTransparency - Data.Applied) > 0.001 then
+                Data.Original = Object.BackgroundTransparency
+                Apply(Object, Data)
+            end
+        end))
     end
 
     function Library:RefreshSurfaces()
-        local Parts = Library.FxParts
-        if not Parts then return end
-
-        local Fx = Library.Fx
-        local Amount = Fx.Glass and 0.45 or (Fx.Background ~= "None" and 0.3 or nil)
-        local Surfaces = { Parts.MainFrame }
-
-        for _, Object in Parts.MainFrame:GetDescendants() do
-            if Object.Name ~= "FxBackground" and Object.Name ~= "FxSheen" and IsSurface(Object) then
-                table.insert(Surfaces, Object)
-            end
+        for Object, Data in Tracked do
+            Apply(Object, Data)
         end
 
-        for _, Surface in Surfaces do
-            local Original = Originals[Surface] or Surface.BackgroundTransparency
-            if Original >= 1 then continue end
-
-            Originals[Surface] = Original
-            Surface.BackgroundTransparency = Amount or Original
-        end
-
-        local Sheen = Parts.MainFrame:FindFirstChild("FxSheen")
-        if Sheen then Sheen.Visible = Fx.Glass end
+        local Sheen = Library.FxParts and Library.FxParts.MainFrame:FindFirstChild("FxSheen")
+        if Sheen then Sheen.Visible = Library.Fx.Glass end
     end
 
-    --// Roblox cannot blur behind a single frame, so the glass is a sheen plus optional world blur
+    --// Roblox cannot blur behind a single frame, so the glass is transparency, a sheen and optional world blur
     function Library:SetupGlass(MainFrame)
         local Sheen = New("Frame", {
             Name = "FxSheen",
@@ -233,17 +308,27 @@ do
             ZIndex = 0,
             Parent = MainFrame,
         })
-        New("UICorner", { CornerRadius = UDim.new(0, Library.CornerRadius), Parent = Sheen })
+        table.insert(Library.Corners, New("UICorner", { CornerRadius = UDim.new(0, Library.CornerRadius), Parent = Sheen }))
         New("UIGradient", {
             Rotation = 65,
             Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 0.82),
-                NumberSequenceKeypoint.new(0.35, 0.97),
-                NumberSequenceKeypoint.new(0.55, 0.9),
-                NumberSequenceKeypoint.new(1, 0.96),
+                NumberSequenceKeypoint.new(0, 0.86),
+                NumberSequenceKeypoint.new(0.35, 0.98),
+                NumberSequenceKeypoint.new(0.55, 0.93),
+                NumberSequenceKeypoint.new(1, 0.97),
             }),
             Parent = Sheen,
         })
+
+        for _, Root in { MainFrame, Library.Floats } do
+            Library:GiveSignal(Root.DescendantAdded:Connect(function(Object)
+                task.defer(Consider, Object)
+            end))
+            for _, Object in Root:GetDescendants() do
+                Consider(Object)
+            end
+        end
+        Consider(MainFrame)
 
         local Blur = Instance.new("BlurEffect")
         Blur.Size = 14
@@ -271,13 +356,12 @@ do
             Name = "FxBackground",
             BackgroundColor3 = "WhiteColor",
             ClipsDescendants = true,
-            Position = UDim2.fromOffset(2, 2),
-            Size = UDim2.new(1, -4, 1, -4),
+            Size = UDim2.fromScale(1, 1),
             Visible = false,
             ZIndex = 0,
             Parent = MainFrame,
         })
-        New("UICorner", { CornerRadius = UDim.new(0, Library.CornerRadius), Parent = Layer })
+        table.insert(Library.Corners, New("UICorner", { CornerRadius = UDim.new(0, Library.CornerRadius), Parent = Layer }))
         local Gradient = New("UIGradient", { Parent = Layer })
 
         local Dots = {}
@@ -285,6 +369,7 @@ do
         for Index = 1, 30 do
             local Size = Random:NextInteger(2, 5)
             local Dot = New("Frame", {
+                Name = "FxDot",
                 BackgroundColor3 = "WhiteColor",
                 BackgroundTransparency = Random:NextNumber(0.3, 0.7),
                 Size = UDim2.fromOffset(Size, Size),
@@ -316,7 +401,7 @@ do
                 Info.Dot.Visible = Fx.Background == "Particles"
                 if Info.Dot.Visible then
                     Info.Y = (Info.Y - Info.Speed * Delta) % 1
-                    Info.Dot.Position = UDim2.fromScale(Info.X, Info.Y)
+                    Info.Dot.Position = UDim2.fromScale(0.03 + Info.X * 0.94, 0.03 + Info.Y * 0.94)
                 end
             end
         end))
@@ -324,7 +409,7 @@ do
 end
 ```
 
-## Library.lua: Tab switch sounds
+## Library.lua: Tab switch sounds and MP3 player
 
 Put this just under the line `local LastTooltipMaxWidth = 0`
 
@@ -360,6 +445,120 @@ do
         Sound.PlayOnRemove = true
         Sound.Parent = SoundService
         Sound:Destroy()
+    end
+end
+
+do
+    local SoundService = cloneref(game:GetService("SoundService"))
+    local Folder = "Obsidian/audio"
+    local Current
+
+    local function EnsureFolder()
+        if not (makefolder and isfolder) then return end
+        if not isfolder("Obsidian") then makefolder("Obsidian") end
+        if not isfolder(Folder) then makefolder(Folder) end
+    end
+
+    --// Accepts an asset id, a workspace file or a direct link
+    function Library:ResolveAudio(Source)
+        Source = tostring(Source or ""):match("^%s*(.-)%s*$")
+        if Source == "" then return nil end
+        if tonumber(Source) then return "rbxassetid://" .. Source end
+        if Source:match("^rbxasset") then return Source end
+        if not getcustomasset then return nil end
+
+        if Source:match("^https?://") then
+            local Name = (Source:gsub("[%?#].*$", ""):match("([^/]+)$") or "track"):gsub("[^%w%._%-]", "_")
+            local Sum = 0
+            for Index = 1, #Source do
+                Sum = (Sum * 31 + Source:byte(Index)) % 1000000
+            end
+
+            EnsureFolder()
+            local Path = string.format("%s/%d_%s", Folder, Sum, Name:match("%.%w+$") and Name or Name .. ".mp3")
+            if not isfile(Path) then
+                local Response = request({ Url = Source, Method = "GET" })
+                if not Response.Success then return nil end
+                writefile(Path, Response.Body)
+            end
+            return getcustomasset(Path)
+        end
+
+        return isfile(Source) and getcustomasset(Source) or nil
+    end
+
+    function Library:StopAudio()
+        if Current then
+            Current:Destroy()
+            Current = nil
+        end
+    end
+
+    --// Library:PlayAudio("song.mp3", { Volume = 1, Loop = false }) works without any UI
+    function Library:PlayAudio(Source, Options)
+        Options = Options or {}
+        local Id = Library:ResolveAudio(Source)
+        if not Id then return nil end
+
+        Library:StopAudio()
+        Current = Instance.new("Sound")
+        Current.SoundId = Id
+        Current.Volume = Options.Volume or 1
+        Current.Looped = Options.Loop == true
+        Current.Parent = SoundService
+        Current:Play()
+        return Current
+    end
+
+    function Library:SetAudioVolume(Volume)
+        if Current then Current.Volume = Volume end
+    end
+
+    function Library:ListAudio()
+        local List = {}
+        if listfiles and isfolder and isfolder(Folder) then
+            for _, Path in listfiles(Folder) do
+                table.insert(List, (Path:gsub("\\", "/")))
+            end
+        end
+        return List
+    end
+
+    function Library:AddAudioControls(Groupbox, Prefix)
+        local Tracks = Library:ListAudio()
+        local Input = Groupbox:AddInput(Prefix .. "AudioSource", {
+            Text = "MP3 (link, file or asset id)",
+            ClearTextOnFocus = false,
+        })
+
+        local List
+        Groupbox:AddButton("Apply", function()
+            local Source = (Library.Options[Prefix .. "AudioSource"].Value or ""):match("^%s*(.-)%s*$")
+            if Source == "" then return end
+
+            if not table.find(Tracks, Source) then
+                table.insert(Tracks, Source)
+                List:SetValues(Tracks)
+            end
+            List:SetValue(Source)
+        end)
+
+        List = Groupbox:AddDropdown(Prefix .. "AudioList", { Text = "Tracks", Values = Tracks, AllowNull = true })
+
+        Groupbox:AddButton("Play", function()
+            if not List.Value then return end
+            task.spawn(function()
+                if not Library:PlayAudio(List.Value, { Volume = Library.Fx.Volume }) then
+                    Library:Notify("Could not load that audio")
+                end
+            end)
+        end):AddButton("Stop", function()
+            Library:StopAudio()
+        end)
+
+        Library:OnUnload(function()
+            Library:StopAudio()
+        end)
     end
 end
 ```
@@ -410,7 +609,7 @@ do
             ZIndex = 5,
             Parent = MainFrame,
         })
-        New("UICorner", { CornerRadius = UDim.new(0, 6), Parent = Handle })
+        local BarLine = New("Frame", { Name = "FxBarLine", BackgroundColor3 = "OutlineColor", Visible = false, ZIndex = 5, Parent = MainFrame })
         local Arrow = Library:CreateIcon(Library:GetIcon("chevron-up"), {
             AnchorPoint = Vector2.new(0.5, 0.5),
             ImageColor3 = "FontColor",
@@ -442,7 +641,7 @@ do
 
         local function HolderOf(Button)
             for _, Child in Button:GetChildren() do
-                if Child:IsA("Frame") and Child:FindFirstChildOfClass("UIPadding") then
+                if Child:IsA("Frame") and Child.Name ~= "FxSelect" and Child:FindFirstChildOfClass("UIPadding") then
                     return Child
                 end
             end
@@ -453,9 +652,6 @@ do
             local Label = LabelOf(Button)
             return Label and Label.Text or Button.Name
         end
-
-        New("UICorner", { CornerRadius = UDim.new(0, 8), Parent = Tabs })
-        local BarOutline, BarShadow = Library:AddOutline(Tabs)
 
         local OldGetWidth = Window.GetSidebarWidth
         local StoredWidth = OldGetWidth(Window)
@@ -476,35 +672,36 @@ do
 
             Layout.FillDirection = Top and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
             Layout.VerticalAlignment = Top and Enum.VerticalAlignment.Center or Enum.VerticalAlignment.Top
-            Layout.Padding = UDim.new(0, Top and 6 or 0)
+            Layout.Padding = UDim.new(0, 0)
             Tabs.ScrollingDirection = Top and Enum.ScrollingDirection.X or Enum.ScrollingDirection.Y
             Tabs.AutomaticCanvasSize = Top and Enum.AutomaticSize.X or Enum.AutomaticSize.Y
             Tabs.CanvasSize = UDim2.fromOffset(0, 0)
 
             if Top then
-                Handle.Position, Handle.Size = UDim2.fromOffset(6, 55), UDim2.fromOffset(26, 44)
-                Tabs.Position, Tabs.Size = UDim2.fromOffset(38, 55), UDim2.new(1, -44, 0, 44)
-                Container.Position, Container.Size = UDim2.new(1, 0, 0, 105), UDim2.new(1, 0, 1, -126)
+                Handle.Position, Handle.Size = UDim2.fromOffset(0, 49), UDim2.fromOffset(30, 44)
+                Tabs.Position, Tabs.Size = UDim2.fromOffset(30, 49), UDim2.new(1, -30, 0, 44)
+                Container.Position, Container.Size = UDim2.new(1, 0, 0, 94), UDim2.new(1, 0, 1, -115)
             elseif Mode == "Floating" then
                 Handle.Position, Handle.Size = UDim2.fromOffset(6, 6), UDim2.new(1, -12, 0, 18)
                 Tabs.Position, Tabs.Size = UDim2.fromOffset(0, 28), UDim2.new(1, 0, 1, -32)
                 Container.Position, Container.Size = UDim2.new(1, 0, 0, 49), UDim2.new(1, 0, 1, -70)
             else
-                Handle.Position, Handle.Size = UDim2.fromOffset(4, 52), UDim2.fromOffset(Width - 8, 16)
-                Tabs.Position, Tabs.Size = UDim2.fromOffset(0, 70), UDim2.new(0, Width, 1, -91)
+                Handle.Position, Handle.Size = UDim2.fromOffset(0, 49), UDim2.fromOffset(Width, 18)
+                Tabs.Position, Tabs.Size = UDim2.fromOffset(0, 67), UDim2.new(0, Width, 1, -88)
                 Container.Position, Container.Size = UDim2.new(1, 0, 0, 49), UDim2.new(1, -Width - 1, 1, -70)
             end
             Arrow.Rotation = Top and 180 or 0
-            BarOutline.Enabled, BarShadow.Enabled = Mode ~= "Left", Mode ~= "Left"
+            BarLine.Visible = Top
+            BarLine.Position, BarLine.Size = UDim2.fromOffset(0, 93), UDim2.new(1, 0, 0, 1)
 
             local List = Buttons()
-            local Available = MainFrame.AbsoluteSize.X / Library.DPIScale - 44
-            local TabWidth = math.max(120, math.floor((Available - 6 * (#List - 1)) / math.max(#List, 1)))
+            local Available = MainFrame.AbsoluteSize.X / Library.DPIScale - 30
+            local TabWidth = math.max(120, math.floor(Available / math.max(#List, 1)))
             Layout.HorizontalAlignment = (Top and TabWidth * #List <= Available) and Enum.HorizontalAlignment.Center or Enum.HorizontalAlignment.Left
 
             local Compact = Mode == "Left" and Window:IsSidebarCompacted()
             for _, Button in List do
-                Button.Size = Top and UDim2.fromOffset(TabWidth, 36) or UDim2.new(1, 0, 0, 40)
+                Button.Size = Top and UDim2.fromOffset(TabWidth, 44) or UDim2.new(1, 0, 0, 40)
                 local Label, Holder = LabelOf(Button), HolderOf(Button)
                 if Label and not Compact then Label.Visible = true end
 
@@ -565,19 +762,43 @@ do
                 local Order = Saved[NameOf(Button)]
                 if Order then Button.LayoutOrder = Order end
                 Arrange()
-                Library:RefreshGradients()
             end)
 
-            local Underline = New("Frame", {
-                AnchorPoint = Vector2.new(0.5, 1),
-                BackgroundColor3 = "AccentColor",
-                Position = UDim2.fromScale(0.5, 1),
-                Size = UDim2.new(0.8, 0, 0, 2),
-                Visible = false,
-                Parent = Button,
-            })
+            local Layers = {}
+            local Holder = HolderOf(Button)
+            if Holder then Holder.ZIndex = Button.ZIndex + 1 end
+
+            for Index = 1, 6 do
+                local Layer = New("Frame", {
+                    Name = "FxSelect",
+                    BackgroundColor3 = function()
+                        return Library.Scheme.MainColor:Lerp(Library.Scheme.AccentColor, 0.35)
+                    end,
+                    BackgroundTransparency = 1,
+                    Position = UDim2.fromOffset((Index - 1) * 3, (Index - 1) * 2),
+                    Size = UDim2.new(1, -(Index - 1) * 6, 1, -(Index - 1) * 4),
+                    ZIndex = Button.ZIndex,
+                    Parent = Button,
+                })
+                New("UICorner", { CornerRadius = UDim.new(0, 12 - Index), Parent = Layer })
+                Layers[Index] = Layer
+            end
+
+            --// The library tweens a solid fill in, keep it hidden so only the soft layers show
+            Button.BackgroundTransparency = 1
+            Library:GiveSignal(Button:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
+                if Button.BackgroundTransparency < 1 then Button.BackgroundTransparency = 1 end
+            end))
+
+            local Selected = false
             Library:GiveSignal(RunService.RenderStepped:Connect(function()
-                Underline.Visible = Library.Fx.TabMode == "Top" and Library.ActiveTab ~= nil and Library.ActiveTab.Button == Button
+                local Active = Library.ActiveTab ~= nil and Library.ActiveTab.Button == Button
+                if Active == Selected then return end
+
+                Selected = Active
+                for _, Layer in Layers do
+                    TweenService:Create(Layer, TweenInfo.new(0.25), { BackgroundTransparency = Active and 0.8 or 1 }):Play()
+                end
             end))
 
             Library:GiveSignal(Button.InputBegan:Connect(function(Input)
@@ -587,7 +808,6 @@ do
             end))
             Library:GiveSignal(Button.MouseButton1Click:Connect(function()
                 Library:PlayTabSound()
-                task.defer(Library.RefreshSurfaces, Library)
             end))
         end
 
@@ -645,7 +865,6 @@ do
 
         Library:GiveSignal(MainFrame:GetPropertyChangedSignal("Visible"):Connect(function()
             Arrange()
-            task.defer(Library.RefreshSurfaces, Library)
         end))
         Library:GiveSignal(MainFrame:GetPropertyChangedSignal("AbsoluteSize"):Connect(Arrange))
         Library:GiveSignal(Tabs.ChildAdded:Connect(Wire))
@@ -657,6 +876,8 @@ do
         Library:SetupBackground(MainFrame)
         Library:SetupOutlineAnimation(MainFrame)
         Arrange()
+        Library:SetupGradients()
+        Library:RefreshGradients()
     end
 end
 ```
@@ -696,9 +917,9 @@ do
         end
 
         Library.Fx[Key] = Value
-        if Key == "Gradient" or Key == "GradientA" or Key == "GradientB" then
+        if Key:sub(1, 8) == "Gradient" then
             Library:RefreshGradients()
-        elseif Key == "Glass" or Key == "Background" then
+        elseif Key == "Glass" or Key == "GlassLevel" or Key == "Background" then
             Library:RefreshSurfaces()
         end
         Library:SyncFxControls(Key)
@@ -736,16 +957,20 @@ do
         Add("AddSlider", "Volume", { Text = "Sound volume", Min = 0, Max = 3, Rounding = 1 })
         Groupbox:AddDivider()
         Add("AddToggle", "Glass", { Text = "Liquid glass" })
+        Add("AddSlider", "GlassLevel", { Text = "Glass level", Min = 0, Max = 15, Rounding = 0 })
         Add("AddToggle", "Blur", { Text = "Blur behind menu" })
         Add("AddDropdown", "Background", { Text = "Animated background", Values = { "None", "Aurora", "Waves", "Particles" } })
-        Add("AddToggle", "Gradient", { Text = "Gradient text and outlines" })
+        Add("AddToggle", "GradientText", { Text = "Gradient text" })
+        Add("AddToggle", "GradientOutline", { Text = "Gradient outlines" })
         Color("GradientA", "Gradient start")
         Color("GradientB", "Gradient end")
         Groupbox:AddDivider()
-        Add("AddDropdown", "Outline", { Text = "Animated outline", Values = { "None", "Orb", "Zap" } })
-        Color("OutlineColor", "Orb / zap color")
+        Add("AddDropdown", "Outline", { Text = "Animated outline", Values = { "None", "Zap", "Sweep" } })
+        Color("OutlineColor", "Animation color")
         Add("AddSlider", "OutlineSpeed", { Text = "Speed", Min = 50, Max = 800, Rounding = 0 })
-        Add("AddSlider", "OutlineLength", { Text = "Trail length", Min = 30, Max = 300, Rounding = 0 })
+        Add("AddSlider", "OutlineLength", { Text = "Zap length", Min = 30, Max = 300, Rounding = 0 })
+        Groupbox:AddDivider()
+        Library:AddAudioControls(Groupbox, Prefix)
     end
 end
 ```
@@ -798,4 +1023,12 @@ local Window = Library:CreateWindow({
 
 local Tab = Window:AddTab("UI Settings", "settings")
 Library:AddExtrasSettings(Tab:AddGroupbox({ Side = 1, Name = "Effects" }))
+```
+
+## Playing audio without any UI
+
+```lua
+Library:PlayAudio("myfolder/song.mp3", { Volume = 1, Loop = false })
+Library:PlayAudio("https://example.com/song.mp3")
+Library:StopAudio()
 ```
