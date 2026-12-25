@@ -386,6 +386,10 @@ local Templates = {
         Resizable = true,
         AlwaysOnTop = false,
 
+        --// Mascot (local-only 3D avatar pet) \\--
+        Mascot = false,
+        MascotGroupbox = "Overview",
+
         --// Window Snapping \\--
         Snapping = false,
         SnapDistance = 28,
@@ -2524,12 +2528,23 @@ function Library:MakeDraggable(
         FramePos = UI.Position
         Dragging = true
 
+        local IsMascotWindow = IsMainWindow and Library.Window ~= nil and UI == Library.Window.MainFrame
+        if IsMascotWindow then
+            Library.MascotWindowDragging = true
+            if Library.MascotWatchWindowGesture then
+                Library.MascotWatchWindowGesture(Input)
+            end
+        end
+
         Changed = Input.Changed:Connect(function()
             if Input.UserInputState ~= Enum.UserInputState.End then
                 return
             end
 
             Dragging = false
+            if IsMascotWindow then
+                Library.MascotWindowDragging = false
+            end
             HideSnapGuides()
 
             if Changed and Changed.Connected then
@@ -2546,6 +2561,9 @@ function Library:MakeDraggable(
             or not (ScreenGui and ScreenGui.Parent)
         then
             Dragging = false
+            if IsMainWindow then
+                Library.MascotWindowDragging = false
+            end
             HideSnapGuides()
 
             if Changed and Changed.Connected then
@@ -12939,7 +12957,814 @@ function Library:Notify(...)
     return Data
 end
 
+-- A local-only 3D avatar pet. Its simulation uses GUI pixels, never world physics.
+local function CreateAvatarMascot(Main, Content, Header, Rail)
+    local REST_SECONDS = 0.85
+    local RISE_SECONDS = 0.27
+    local Player = Players.LocalPlayer
+    if not Player then return end
+    local Pet = Instance.new("TextButton")
+    Pet.Name = "AvatarMascot"
+    Pet.Text = ""
+    Pet.AutoButtonColor = false
+    Pet.BackgroundTransparency = 1
+    Pet.BorderSizePixel = 0
+    Pet.AnchorPoint = Vector2.new(0.5, 0.5)
+    Pet.Size = UDim2.fromOffset(84, 84)
+    Pet.ZIndex = 8
+    Pet.Active = true
+    Pet.Selectable = false
+    Pet.Visible = false
+    Pet.Parent = ScreenGui
+
+    local View = Instance.new("ViewportFrame")
+    View.Name = "AvatarViewport"
+    View.BackgroundTransparency = 1
+    View.Size = UDim2.fromScale(1.22, 1.22)
+    View.AnchorPoint = Vector2.new(0.5, 0.5)
+    View.Position = UDim2.fromScale(0.5, 0.5)
+    View.Ambient = Color3.fromRGB(175, 175, 175)
+    View.LightColor = Color3.fromRGB(255, 250, 242)
+    View.LightDirection = Vector3.new(-1, -1, -2)
+    View.Active = false
+    View.ZIndex = 8
+    View.Parent = Pet
+    local World = Instance.new("WorldModel")
+    World.Parent = View
+    local Cam = Instance.new("Camera")
+    Cam.FieldOfView = 34
+    Cam.Parent = View
+    View.CurrentCamera = Cam
+
+    local S = {Position = Vector2.zero, Velocity = Vector2.zero, Spin = 0, Angle = 0,
+        Ready = false, Initialized = false, Inside = true, Ground = false,
+        Clock = 0, Pose = 0, Facing = 0, Generation = 0, Prev = nil,
+        Ragdoll = 0, Impact = Vector2.zero, LastPoseVelocity = Vector2.zero,
+        Perch = nil, Still = 0, Down = false, DownBlend = 0, DownSide = 1, SnapPose = false,
+        GroundVX = 0, LastRadiusY = nil, Rise = nil}
+    local Rig, Joints, Focus, Distance, RigHeight = nil, {}, Vector3.zero, 10, 5
+    local SeatMarker
+    local function ClampV(V, Max)
+        return V.Magnitude > Max and V.Unit * Max or V
+    end
+    local function Rect(Gui)
+        local P, A = Gui.AbsolutePosition, Gui.AbsoluteSize
+        return {L=P.X, T=P.Y, R=P.X+A.X, B=P.Y+A.Y}
+    end
+    local function InRect(P, R, Margin)
+        Margin = Margin or 0
+        return P.X >= R.L-Margin and P.X <= R.R+Margin and P.Y >= R.T-Margin and P.Y <= R.B+Margin
+    end
+    local function SafeRange(A, B)
+        if B < A then local Mid = (A+B)/2; return Mid, Mid end
+        return A, B
+    end
+    -- A viewport rig is not stepped by Workspace physics. Each motor has its own
+    -- damped angular state, driven by screen-space impulses and drag acceleration.
+    local function Knock(Impulse, Strength)
+        S.Ragdoll = math.max(S.Ragdoll, Strength or 0.65)
+        S.Still = 0
+        if not S.Down or S.Rise then
+            S.DownSide = math.abs(Impulse.X) > 20 and (Impulse.X < 0 and -1 or 1) or (S.Spin < 0 and -1 or 1)
+        end
+        S.Rise = nil
+        S.Down = true
+        S.Impact = ClampV(S.Impact + Impulse, 2200)
+        for _, E in ipairs(Joints) do
+            local Side = E.Name:find("left",1,true) and -1 or 1
+            local Weight = E.Weight or 1
+            local Kick = math.clamp(Impulse.Magnitude/125,0,14)*Weight
+            E.WX = math.clamp((E.WX or 0) - Impulse.Y/105*Weight + Kick*E.Phase*0.24,-20,20)
+            E.WZ = math.clamp((E.WZ or 0) + Impulse.X/85*Weight + Kick*Side*0.30,-20,20)
+            E.WY = math.clamp((E.WY or 0) + Kick*E.Phase*0.45,-15,15)
+        end
+    end
+    local function OnImpact(Before, After)
+        local Change = After-Before
+        if Change.Magnitude > 115 then
+            Knock(Change, math.clamp(0.35+Change.Magnitude/900,0.45,1.25))
+        end
+    end
+    local function RailSeat(R, RX, RY, Force)
+        if not Rail.Visible or R.R-R.L < 10 or R.B-R.T < 10 or (S.Down and not Force) then return false end
+        local P = S.Position
+        local Feet = P.Y+RY
+        if P.X < R.L-RX*0.35 or P.X > R.R+RX*0.35 then return false end
+        if Feet < R.T-20 or Feet > R.T+(Force and 22 or 9) then return false end
+        local Margin = math.min(8,(R.R-R.L)/2)
+        local X = math.clamp(P.X,R.L+Margin,R.R-Margin)
+        S.Down = false
+        S.Rise = nil
+        S.DownBlend = 0
+        S.Perch = {Fraction=(X-R.L)/math.max(1,R.R-R.L),Velocity=Vector2.zero}
+        S.Position = Vector2.new(X,R.T-RY)
+        S.Velocity = Vector2.zero
+        S.Ground = true
+        S.Spin = 0
+        return true
+    end
+    -- The seat is on the Overview / Account header inside the Home dashboard.
+    local function overviewSeatPoint()
+        -- CreateWindow is called before the actual Home groupbox exists.
+        -- Its real header is published by AddGroupbox when Overview is created.
+        local OverviewHeader = Library.MascotOverviewHeader
+        if not OverviewHeader or not OverviewHeader.Parent then return nil end
+        local size = OverviewHeader.AbsoluteSize
+        if size.X < 4 or size.Y < 2 then return nil end
+        local corner = OverviewHeader.AbsolutePosition
+        local point = Vector2.new(corner.X + size.X * 0.90, corner.Y)
+        local node = OverviewHeader
+        while node and node ~= ScreenGui do
+            if node:IsA("GuiObject") then
+                if not node.Visible then return nil end
+                if node.ClipsDescendants and not InRect(point, Rect(node)) then return nil end
+            end
+            node = node.Parent
+        end
+        if node == ScreenGui and InRect(point, Rect(ScreenGui), 0) then return point end
+        return nil
+    end
+    local function sitOnOverview(RY)
+        local P = overviewSeatPoint()
+        if not P then return false end
+        S.Perch = {Overview=true, Velocity=Vector2.zero, LastPoint=P}
+        S.Position=Vector2.new(P.X,P.Y-RY)
+        S.Velocity=Vector2.zero
+        S.Spin,S.Angle,S.Pose,S.Still,S.Ragdoll=0,0,1,1,0
+        S.Rise=nil
+        S.LastRadiusY=nil
+        S.Down,S.DownBlend,S.Ground,S.Inside,S.SnapPose=false,0,true,false,true
+        S.Initialized=true
+        return true
+    end
+    local function InputPoint(Input)
+        if Input and Input.UserInputType == Enum.UserInputType.Touch then
+            return Vector2.new(Input.Position.X, Input.Position.Y)
+        end
+        return UserInputService:GetMouseLocation()
+    end
+    local function FitCamera()
+        local Yaw = S.Facing
+        local Aim = Focus + Vector3.new(0, RigHeight * S.Pose * 0.12, 0)
+        local Eye = Aim + Vector3.new(math.sin(Yaw)*Distance, Distance*0.055, -math.cos(Yaw)*Distance)
+        Cam.CFrame = CFrame.lookAt(Eye, Aim) * CFrame.Angles(0, 0, S.Angle)
+        Cam.Focus = CFrame.new(Aim)
+    end
+    local function SeatOffset(Pixels, Fallback)
+        if SeatMarker then
+            local p = Cam.CFrame:PointToObjectSpace(SeatMarker)
+            if p.Z < -0.01 then
+                local scale = Pixels / (-2*p.Z*math.tan(math.rad(Cam.FieldOfView*0.5)))
+                return Vector2.new(p.X*scale,-p.Y*scale)
+            end
+        end
+        return Vector2.new(0,Fallback)
+    end
+    local function Rebuild(Character)
+        S.Generation = S.Generation + 1
+        local Version = S.Generation
+        task.spawn(function()
+            local Model
+            if Character then
+                Character:WaitForChild("Humanoid", 5)
+                Character:WaitForChild("HumanoidRootPart", 5)
+                local Was = Character.Archivable
+                local OK, Copy = pcall(function()
+                    Character.Archivable = true
+                    return Character:Clone()
+                end)
+                pcall(function() Character.Archivable = Was end)
+                if OK then Model = Copy end
+            end
+            if Model and not (Model:FindFirstChild("HumanoidRootPart") or Model.PrimaryPart) then Model:Destroy(); Model=nil end
+            if not Model then
+                local OK, Copy = pcall(function() return Players:CreateHumanoidModelFromUserId(Player.UserId) end)
+                if OK then Model = Copy end
+            end
+            if not Model then return end
+            if Version ~= S.Generation or Library.Unloaded or not Pet.Parent then Model:Destroy(); return end
+            for _, D in ipairs(Model:GetDescendants()) do
+                if D:IsA("LuaSourceContainer") or D:IsA("Tool") or D:IsA("Animator") or D:IsA("BodyMover")
+                    or D:IsA("ParticleEmitter") or D:IsA("Trail") or D:IsA("Beam") or D:IsA("Sound")
+                    or D:IsA("BillboardGui") or D:IsA("SurfaceGui") or D:IsA("Highlight") or D:IsA("ForceField")
+                    or D:IsA("Constraint") or D:IsA("Fire") or D:IsA("Smoke") or D:IsA("Sparkles") then
+                    D:Destroy()
+                end
+            end
+            local Root = Model:FindFirstChild("HumanoidRootPart") or Model.PrimaryPart
+            if not Root or not Root:IsA("BasePart") then Model:Destroy(); return end
+            -- R6 has a single Torso; R15 uses UpperTorso/LowerTorso with elbow, knee, wrist and ankle joints.
+            local RigHum = Model:FindFirstChildOfClass("Humanoid")
+            local IsR15 = (RigHum ~= nil and RigHum.RigType == Enum.HumanoidRigType.R15)
+                or Model:FindFirstChild("UpperTorso") ~= nil
+            local NewJoints = {}
+            for _, D in ipairs(Model:GetDescendants()) do
+                if D:IsA("BasePart") then
+                    D.Anchored = D == Root
+                    D.CanCollide = false
+                    D.CanTouch = false
+                    D.CanQuery = false
+                    D.LocalTransparencyModifier = 0
+                elseif D:IsA("Motor6D") then
+                    D.Transform = CFrame.identity
+                    local N = D.Name:lower():gsub("%s+", "")
+                    local W = (N:find("root") or N:find("waist")) and 0.30 or (N:find("neck") and 0.50 or 1)
+                    local Hinge, MinX, MaxX = false, nil, nil
+                    if IsR15 then
+                        -- R15 chains more joints per limb, so each one carries less of the swing.
+                        if N:find("wrist",1,true) then W = 0.35; MinX, MaxX = -0.6, 0.6
+                        elseif N:find("ankle",1,true) then W = 0.45; MinX, MaxX = -0.6, 0.6
+                        elseif N:find("elbow",1,true) then W = 0.75; Hinge = true; MinX, MaxX = -0.12, 2.45
+                        elseif N:find("knee",1,true) then W = 0.75; Hinge = true; MinX, MaxX = -2.45, 0.12 end
+                    end
+                    local I = #NewJoints+1
+                    NewJoints[I] = {Joint=D, Base=D.C0, Name=N, Weight=W, Phase=math.sin(I*2.39996),
+                        X=0,Y=0,Z=0,WX=0,WY=0,WZ=0, R15=IsR15, Hinge=Hinge, MinX=MinX, MaxX=MaxX}
+                elseif D:IsA("Humanoid") then
+                    D.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+                    D.AutoRotate = false
+                    D.BreakJointsOnDeath = false
+                    pcall(function() D.EvaluateStateMachine = false end)
+                end
+            end
+            Model.PrimaryPart = Root
+            Model:PivotTo(CFrame.new())
+            Model.Parent = World
+            if IsR15 then
+                -- Let the R15 motors settle into the rest pose before measuring it.
+                RunService.RenderStepped:Wait()
+                if Version ~= S.Generation or Library.Unloaded or not Pet.Parent then Model:Destroy(); return end
+            end
+            local CF, Size = Model:GetBoundingBox()
+            local Extent = math.max(Size.X, Size.Y, Size.Z, 1)
+            Focus = CF.Position
+            RigHeight = Size.Y
+            -- Use the hip pivot to put the seated body on the edge while the legs hang over it.
+            local HipSum, HipCount, ThighThick = Vector3.zero, 0, 1
+            for _, Entry in ipairs(NewJoints) do
+                local Joint = Entry.Joint
+                if Entry.Name:find("hip", 1, true) and Joint.Part0 then
+                    HipSum = HipSum + Joint.Part0.CFrame:PointToWorldSpace(Entry.Base.Position)
+                    HipCount = HipCount + 1
+                    if Joint.Part1 then ThighThick = Joint.Part1.Size.Z end
+                end
+            end
+            -- R6 keeps the original drop; R15 scales it from the real thigh thickness.
+            local SeatDrop = IsR15 and ThighThick * 0.175 or Size.Y * 0.035
+            SeatMarker = HipCount > 0 and HipSum / HipCount - Vector3.new(0, SeatDrop, 0) or nil
+            S.SnapPose = S.Perch ~= nil
+            Distance = Extent / (2*math.tan(math.rad(Cam.FieldOfView/2))) * 1.43 + Size.Z/2
+            if Rig then Rig:Destroy() end
+            Rig, Joints = Model, NewJoints
+            S.Ready = true
+            FitCamera()
+        end)
+    end
+    Rebuild(Player.Character)
+    Library:GiveSignal(Player.CharacterAdded:Connect(function(Character)
+        task.delay(0.45, function() if Pet.Parent and Player.Character == Character then Rebuild(Character) end end)
+    end))
+    Library:GiveSignal(Player.CharacterAppearanceLoaded:Connect(function(Character)
+        if Character == Player.Character and Pet.Parent then Rebuild(Character) end
+    end))
+
+    -- A rail or header gesture is the only window motion that can shake a seated avatar loose.
+    -- Track the initiating pointer so another finger or a late config restore cannot throw him.
+    local Gesture
+    local function WatchHandle(Input)
+        if Gesture or S.Grab or not S.Perch then return end
+        if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then return end
+        Gesture = {Input=Input, Last=InputPoint(Input), Delta=Vector2.zero}
+    end
+    -- The window controller explicitly registers window moves, never dock or resize gestures.
+    Library.MascotWatchWindowGesture = WatchHandle
+    -- Input events can arrive between two renders, especially on a phone.
+    -- Keep a short time window so a final flick counts and a held finger drops softly.
+    local samples = {}
+    local function samplePointer(point, now)
+        local last = samples[#samples]
+        if last and now-last.time < 0.001 then
+            last.point = point
+        else
+            samples[#samples+1] = {point=point,time=now}
+        end
+        while #samples>1 and now-samples[1].time > 0.10 do table.remove(samples,1) end
+    end
+    local function trackPointer(input)
+        local point = InputPoint(input)
+        S.Target = S.Target + point - S.LastPointer
+        S.LastPointer = point
+        samplePointer(point,os.clock())
+    end
+    local function radii(size)
+        -- The same rounded body presents a narrower vertical profile when it tumbles side-on.
+        local halfWidth = size*(0.245 - 0.025*S.DownBlend)
+        local halfHeight = size*(0.36 - 0.065*S.Pose)
+        local c, s = math.cos(S.Angle), math.sin(S.Angle)
+        return math.sqrt((halfWidth*c)^2+(halfHeight*s)^2), math.sqrt((halfHeight*c)^2+(halfWidth*s)^2)
+    end
+    local function Begin(Input)
+        if S.Grab or not S.Ready or not Pet.Visible then return end
+        if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then return end
+        Gesture = nil
+        S.Grab = Input
+        S.Perch = nil
+        S.Still = 0
+        Knock(Vector2.new(0,-160),0.75)
+        S.LastPointer = InputPoint(Input)
+        S.Target = S.Position
+        S.Throw = Vector2.zero
+        S.Velocity = Vector2.zero
+        S.Ground = false
+        S.PressTime = os.clock()
+        table.clear(samples)
+        samplePointer(S.LastPointer,S.PressTime)
+    end
+    local function Release(Input, Throw)
+        if not S.Grab then return end
+        if Input then
+            if S.Grab.UserInputType == Enum.UserInputType.Touch then
+                if Input ~= S.Grab then return end
+            elseif Input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+        end
+        local velocity = S.Throw or Vector2.zero
+        if Throw then
+            trackPointer(Input or S.Grab)
+            local first, last = samples[1], samples[#samples]
+            if first and last and last.time-first.time >= 0.008 then
+                velocity = (last.point-first.point)/(last.time-first.time)
+            elseif os.clock()-S.PressTime>0.12 then
+                velocity = Vector2.zero
+            end
+            -- Keep the release on the finger even when a flick starts and ends between frames.
+            local screen=Rect(ScreenGui)
+            S.Position=Vector2.new(math.clamp(S.Target.X,screen.L,screen.R),math.clamp(S.Target.Y,screen.T,screen.B))
+        end
+        S.Grab = nil
+        S.Inside = InRect(S.Position, Rect(Content), 0)
+        S.Velocity = Throw and ClampV(velocity,1800) or Vector2.zero
+        local Scale=math.clamp(Library.DPIScale or 1,0.65,1.55)
+        local Size=math.floor(102*Scale+0.5)
+        local RX,RY=radii(Size)
+        if Throw and S.Velocity.Magnitude < 180 then
+            local point = overviewSeatPoint()
+            local hip = S.Position + SeatOffset(Size,RY)
+            if point and (hip-point).Magnitude <= math.max(10,Size*0.21) then
+                sitOnOverview(RY)
+                return
+            end
+        end
+        if Throw and S.Velocity.Magnitude < 220 and RailSeat(Rect(Rail),RX,RY,true) then
+            S.Ragdoll = math.min(S.Ragdoll,0.22)
+            return
+        end
+        if Throw and os.clock() - S.PressTime < 0.19 and S.Velocity.Magnitude < 60 then
+            S.Velocity = Vector2.new(0, -330)
+        end
+        S.Spin = math.clamp(S.Velocity.X/125, -10, 10)
+        S.Ground = false
+        if Throw then Knock(S.Velocity*0.48,0.55) end
+    end
+    Library:GiveSignal(Pet.InputBegan:Connect(Begin))
+    Library:GiveSignal(UserInputService.InputChanged:Connect(function(Input)
+        if Gesture then
+            local IsPointer = Gesture.Input == Input or
+                (Gesture.Input.UserInputType == Enum.UserInputType.MouseButton1 and Input.UserInputType == Enum.UserInputType.MouseMovement)
+            if IsPointer then
+                local P = InputPoint(Input)
+                Gesture.Delta = Gesture.Delta + P - Gesture.Last
+                Gesture.Last = P
+            end
+        end
+        if S.Grab and (Input == S.Grab or (S.Grab.UserInputType == Enum.UserInputType.MouseButton1 and
+                Input.UserInputType == Enum.UserInputType.MouseMovement)) then
+            trackPointer(Input)
+        end
+    end))
+    Library:GiveSignal(UserInputService.InputEnded:Connect(function(Input)
+        if Gesture and (Input == Gesture.Input or
+            (Input.UserInputType == Enum.UserInputType.MouseButton1 and Gesture.Input.UserInputType == Enum.UserInputType.MouseButton1)) then
+            Gesture = nil
+        end
+        Release(Input, true)
+    end))
+    Library:GiveSignal(UserInputService.WindowFocusReleased:Connect(function()
+        Gesture = nil
+        Release(nil, false)
+    end))
+
+    -- Moving-wall response is calculated relative to the impacted surface.
+    local function Reflect(V, Wall, Positive, Bounce)
+        local Relative = V-Wall
+        if (Positive and Relative < 0) or (not Positive and Relative > 0) then
+            if math.abs(Relative) < 95 then return Wall, 0 end
+            return Wall-Relative*Bounce, math.abs(Relative)
+        end
+        return V, 0
+    end
+    local function Bounds(R, Prev, Dt, RX, RY, Restitution)
+        local P,V = S.Position,S.Velocity
+        local L,RR = SafeRange(R.L+RX, R.R-RX)
+        local T,B = SafeRange(R.T+RY, R.B-RY)
+        Prev = Prev or R
+        local function Speed(Key) return math.clamp((R[Key]-Prev[Key])/Dt, -1900, 1900) end
+        local X,Y,VX,VY = P.X,P.Y,V.X,V.Y
+        local Hit = 0
+        if X < L then X=L; VX,Hit=Reflect(VX, Speed("L"), true, Restitution); S.Spin=S.Spin-Hit/125 end
+        if X > RR then X=RR; VX,Hit=Reflect(VX, Speed("R"), false, Restitution); S.Spin=S.Spin+Hit/125 end
+        if Y < T then Y=T; VY,Hit=Reflect(VY, Speed("T"), true, Restitution); S.Spin=S.Spin+VX/300 end
+        if Y >= B then
+            Y=B
+            local Wall=Speed("B")
+            VY,Hit=Reflect(VY, Wall, false, Restitution)
+            if Hit==0 and math.abs(VY-Wall) < 95 then
+                VY=Wall; S.Ground=true
+                local Carry=math.clamp((R.L-Prev.L)/Dt,-1900,1900)
+                S.GroundVX=Carry
+                VX=Carry+(VX-Carry)*math.exp(-9*Dt)
+            else S.Spin=S.Spin+VX/220 end
+        end
+        S.Position,S.Velocity=Vector2.new(X,Y),Vector2.new(VX,VY)
+        OnImpact(V,S.Velocity)
+    end
+    -- Outside the panel, its four sides and detached bars are solid obstacles.
+    local function Solid(R, Prev, Dt, RX, RY)
+        Prev = Prev or R
+        local P = S.Position
+        if R.R-R.L < 1 or R.B-R.T < 1 then return end
+        local L,T,RR,B=R.L-RX,R.T-RY,R.R+RX,R.B+RY
+        if P.X <= L or P.X >= RR or P.Y <= T or P.Y >= B then return end
+        local Old = S.Before or P
+        local Depths = {P.X-L,RR-P.X,P.Y-T,B-P.Y}
+        local Side=1
+        -- Prefer the side crossed, falling back to minimum penetration.
+        if Old.Y <= Prev.T-RY+1 then Side=3
+        elseif Old.Y >= Prev.B+RY-1 then Side=4
+        elseif Old.X <= Prev.L-RX+1 then Side=1
+        elseif Old.X >= Prev.R+RX-1 then Side=2
+        else for I=2,4 do if Depths[I]<Depths[Side] then Side=I end end end
+        local BeforeV=S.Velocity
+        local VX,VY=BeforeV.X,BeforeV.Y
+        local X,Y=P.X,P.Y
+        local Keys={"L","R","T","B"}
+        local Key=Keys[Side]
+        local Wall=math.clamp((R[Key]-Prev[Key])/Dt,-1900,1900)
+        local Hit
+        if Side==1 then X=L; VX,Hit=Reflect(VX,Wall,false,0.40); S.Spin=S.Spin+Hit/120
+        elseif Side==2 then X=RR; VX,Hit=Reflect(VX,Wall,true,0.40); S.Spin=S.Spin-Hit/120
+        elseif Side==3 then
+            Y=T; VY,Hit=Reflect(VY,Wall,false,0.34)
+            if Hit==0 and math.abs(VY-Wall)<95 then
+                S.Ground=true; VY=Wall
+                local Carry=math.clamp((R.L-Prev.L)/Dt,-1900,1900)
+                S.GroundVX=Carry
+                VX=Carry+(VX-Carry)*math.exp(-9*Dt)
+            end
+        else Y=B; VY,Hit=Reflect(VY,Wall,true,0.40) end
+        S.Position,S.Velocity=Vector2.new(X,Y),Vector2.new(VX,VY)
+        OnImpact(BeforeV,S.Velocity)
+        return Side
+    end
+    local function Pose(Dt)
+        local Resting = S.Ground and not S.Grab and (S.Perch ~= nil or math.abs(S.Velocity.X-S.GroundVX)<55)
+        S.Still = Resting and S.Still+Dt or 0
+        S.Ragdoll = math.max(0,S.Ragdoll-Dt*(Resting and 2.4 or 0.7))
+        local Lying = S.Down and Resting and S.Still>0.12
+        if Lying and not S.Rise and S.Still >= REST_SECONDS then
+            S.Rise = {Time=0, Unsupported=0, Angle=math.atan2(math.sin(S.Angle), math.cos(S.Angle)), Blend=S.DownBlend}
+            S.Spin = 0
+        end
+        if S.Rise then
+            S.Rise.Unsupported = Resting and 0 or S.Rise.Unsupported + Dt
+            if S.Rise.Unsupported > 0.09 then
+                S.Rise = nil
+                S.Ragdoll = math.max(S.Ragdoll,0.5)
+                S.Still = 0
+            end
+        end
+        if S.Rise then
+            if Resting then S.Rise.Time = S.Rise.Time + Dt end
+            local T = math.min(1, S.Rise.Time / RISE_SECONDS)
+            local Remaining = 1 - T*T*(3-2*T)
+            S.Angle = S.Rise.Angle * Remaining
+            S.DownBlend = S.Rise.Blend * Remaining
+            if T >= 1 then
+                S.Down, S.Rise, S.DownBlend, S.Angle = false, nil, 0, 0
+            end
+        elseif S.Down then
+            local Target = Lying and 1 or S.DownBlend
+            if S.Grab then Target=0 end
+            S.DownBlend=S.DownBlend+(Target-S.DownBlend)*(1-math.exp(-10*Dt))
+            if Lying then
+                local Goal=S.DownSide*math.pi/2
+                local Difference=math.atan2(math.sin(Goal-S.Angle),math.cos(Goal-S.Angle))
+                S.Angle=S.Angle+Difference*(1-math.exp(-8*Dt))
+            end
+        else
+            S.DownBlend=0
+        end
+        local Limp = not S.Rise and (S.Grab ~= nil or S.Ragdoll > 0 or not S.Ground)
+        local Sitting = S.Perch ~= nil and not S.Grab and not S.Down
+        S.Pose = S.Pose + ((Sitting and 1 or 0)-S.Pose)*(1-math.exp(-12*Dt))
+        local Bend = S.Pose
+        local Speed = math.clamp(S.Velocity.X/500,-1,1)
+        local Accel = ClampV((S.Velocity-S.LastPoseVelocity)/math.max(Dt,1/240),6500)
+        S.LastPoseVelocity = S.Velocity
+        local TargetFacing=Speed*0.55 + math.sin(S.Clock*1.5)*0.055
+        S.Facing = S.Facing+(TargetFacing-S.Facing)*(1-math.exp(-7*Dt))
+        local Steps=math.max(1,math.ceil(Dt*180))
+        local Step=Dt/Steps
+        for _, Entry in ipairs(Joints) do
+            local N=Entry.Name
+            local X,Y,Z=0,0,0
+            local Side=N:find("left",1,true) and -1 or 1
+            if N:find("shoulder",1,true) then X=Bend*0.16; Z=Side*(0.08+Bend*0.03)
+            elseif N:find("elbow",1,true) then X=Entry.R15 and (0.12+Bend*0.14) or (-0.12-Bend*0.14)
+            elseif N:find("hip",1,true) then X=Bend*1.48; Z=Side*Bend*0.07
+            elseif N:find("knee",1,true) then X=-Bend*1.38
+            elseif N:find("ankle",1,true) then X=Bend*0.12
+            elseif N:find("neck",1,true) then X=0.04*math.sin(S.Clock*2); Z=-Speed*0.10
+            elseif N:find("waist",1,true) then X=Bend*0.10; Z=Speed*0.10 end
+            local Weight=Entry.Weight or 1
+            if Lying or S.Rise then
+                local StandX, StandY, StandZ = X, Y, Z
+                -- Unfold the limbs progressively while the torso rolls upright.
+                if N:find("shoulder",1,true) then X=0.24+Entry.Phase*0.45; Z=Side*(0.33+0.17*Entry.Phase)
+                elseif N:find("elbow",1,true) then X=Entry.R15 and (0.32+0.22*Entry.Phase) or (-0.32-0.22*Entry.Phase)
+                elseif N:find("hip",1,true) then X=0.25+Entry.Phase*0.28; Z=Side*0.14
+                elseif N:find("knee",1,true) then X=-0.28-0.2*Entry.Phase
+                elseif N:find("neck",1,true) then X=0.08; Z=0.16*S.DownSide
+                elseif N:find("waist",1,true) then Z=-0.10*S.DownSide end
+                local Blend=S.DownBlend
+                X,Y,Z=StandX+(X-StandX)*Blend, StandY+(Y-StandY)*Blend, StandZ+(Z-StandZ)*Blend
+            end
+            if S.Rise then
+                -- A floor-side hand braces; the near knee tucks before the feet take the weight.
+                local push=math.sin(math.pi*math.min(1,S.Rise.Time/RISE_SECONDS))
+                if N:find("shoulder",1,true) and Side==S.DownSide then
+                    X=X-0.6*push; Z=Z+Side*0.36*push
+                elseif N:find("knee",1,true) then X=X-(Side==S.DownSide and 0.70 or 0.32)*push
+                elseif N:find("hip",1,true) then X=X+0.38*push
+                elseif N:find("waist",1,true) then X=X+0.22*push end
+            end
+            local Stiffness=S.Rise and 170 or ((Lying and S.Down) and 19 or (Limp and 14 or 105))
+            local Damping=S.Rise and 21 or ((Lying and S.Down) and 9 or (Limp and 3.4 or 19))
+            local FX,FY,FZ=0,0,0
+            if Limp and not Lying then
+                -- Separate inertia and angular limits for each limb, no looping swing animation.
+                FX=math.clamp(-Accel.Y/165+S.Spin*1.5*Entry.Phase,-45,45)*Weight
+                FZ=math.clamp(Accel.X/135-S.Spin*4.0,-55,55)*Weight
+                FY=math.clamp(Accel.X/380*Entry.Phase,-20,20)*Weight
+                X=X+math.sin(S.Angle)*Side*0.17*Weight
+                Z=Z+math.sin(S.Angle)*0.40*Weight
+            end
+            local Limit=(Weight<0.6 and 0.55 or 1.9)
+            if S.SnapPose then Entry.X,Entry.Y,Entry.Z=X,Y,Z; Entry.WX,Entry.WY,Entry.WZ=0,0,0 end
+            -- The hips and knees need a wider range than neck/waist for a seated pose.
+            for I=1,Steps do
+                local function Axis(A,V,T,F,Max,Min)
+                    if Min then T=math.clamp(T,Min,Max) else Min=-Max end
+                    V=math.clamp(V+((T-A)*Stiffness+F-V*Damping)*Step,-22,22)
+                    A=A+V*Step
+                    if A>Max then A=Max; V=-math.abs(V)*0.15 elseif A < Min then A=Min; V=math.abs(V)*0.15 end
+                    return A,V
+                end
+                -- R15 hinges (elbow/knee) only flex on X; R6 and ball joints keep the original limits.
+                local Side2 = Entry.Hinge and 0.12 or Limit
+                Entry.X,Entry.WX=Axis(Entry.X,Entry.WX,X,FX,Entry.MaxX or Limit,Entry.MinX)
+                Entry.Y,Entry.WY=Axis(Entry.Y,Entry.WY,Y,FY,Side2*0.65)
+                Entry.Z,Entry.WZ=Axis(Entry.Z,Entry.WZ,Z,FZ,Side2*0.85)
+            end
+            if Entry.Joint.Parent then
+                Entry.Joint.C0=CFrame.new(Entry.Base.Position)*CFrame.Angles(Entry.X,Entry.Y,Entry.Z)*Entry.Base.Rotation
+            end
+        end
+        S.SnapPose=false
+        S.Impact=S.Impact*math.exp(-7*Dt)
+        FitCamera()
+    end
+    Library:GiveSignal(RunService.RenderStepped:Connect(function(FrameDt)
+        if not Pet.Parent or Library.Unloaded then return end
+        if not Main.Visible or Library.Toggled == false or not S.Ready then
+            if not S.Initialized then S.StartupPoint,S.StartupMain,S.StartupStable=nil,nil,0 end
+            Gesture=nil; Pet.Visible=false; S.Prev=nil; Release(nil,false); return
+        end
+        local D=math.clamp(FrameDt,1/360,0.12)
+        local Scale=math.clamp(Library.DPIScale or 1,0.65,1.55)
+        local Size=math.floor(102*Scale+0.5)
+        local RX,RY=radii(Size)
+        local RootPos,RootSize=ScreenGui.AbsolutePosition,ScreenGui.AbsoluteSize
+        local Screen={L=RootPos.X,T=RootPos.Y,R=RootPos.X+RootSize.X,B=RootPos.Y+RootSize.Y}
+        local C=Rect(Content)
+        local M=Rect(Main)
+        local H=Rect(Header)
+        local N=Rect(Rail)
+        if C.R-C.L<10 or C.B-C.T<10 or RootSize.X<10 or RootSize.Y<10 then
+            if not S.Initialized then S.StartupPoint,S.StartupMain,S.StartupStable=nil,nil,0 end
+            S.Prev=nil
+            Pet.Visible=false
+            return
+        end
+        local Current={C=C,M=M,H=H,N=N}
+        if not S.Initialized then
+            -- Wait for a visible Overview header with its final layout coordinates.
+            RY=Size*0.30
+            local point = overviewSeatPoint()
+            if Library.MascotStartupReady~=true or (Library.MascotLayoutPending or 0)>0
+                or Library.MascotWindowDragging or not point then
+                S.StartupPoint, S.StartupMain, S.StartupStable = nil, nil, 0
+                Pet.Visible=false
+                return
+            end
+            local oldMain = S.StartupMain
+            local steady = S.StartupPoint and (point-S.StartupPoint).Magnitude < 0.75 and oldMain
+                and math.abs(M.L-oldMain.L)+math.abs(M.T-oldMain.T)+math.abs(M.R-oldMain.R)+math.abs(M.B-oldMain.B)<1.5
+            S.StartupPoint, S.StartupMain = point, M
+            S.StartupStable = steady and (S.StartupStable or 0)+D or 0
+            if S.StartupStable < 0.14 or not sitOnOverview(RY) then Pet.Visible=false; return end
+        end
+        S.Clock=S.Clock+D
+        if S.Ground and not S.Perch and not S.Grab and S.LastRadiusY then
+            -- Keep contact with the floor as the body becomes flatter or taller.
+            S.Position = S.Position + Vector2.new(0, S.LastRadiusY-RY)
+        end
+        S.LastRadiusY = RY
+        S.Ground=false
+        if S.Perch and not S.Grab then
+            local OldRail=S.Prev and S.Prev.N or N
+            local Point, OldPoint
+            if S.Perch.Overview then
+                Point=overviewSeatPoint()
+                if not Point then
+                    -- Resume from the header's new position when the Home dashboard is visible again.
+                    S.Prev=nil
+                    S.Perch.LastPoint=nil
+                    S.Perch.Velocity=Vector2.zero
+                    Gesture=nil
+                    Pet.Visible=false
+                    return
+                end
+                OldPoint=S.Perch.LastPoint or Point
+            else
+                local F=S.Perch.Fraction
+                Point=Vector2.new(N.L+(N.R-N.L)*F,N.T)
+                OldPoint=Vector2.new(OldRail.L+(OldRail.R-OldRail.L)*F,OldRail.T)
+            end
+            S.Perch.LastPoint=Point
+            local Move=Point-OldPoint
+            local SurfaceV=Move/math.max(FrameDt,1/240)
+            if Gesture then Gesture.Delta=Vector2.zero end
+            local UserMove=Library.MascotWindowDragging == true and Gesture ~= nil and Move.Magnitude>1
+            local Jolt=(SurfaceV-S.Perch.Velocity).Magnitude
+            local Shake=UserMove and (Library.MascotLayoutPending or 0)==0 and (SurfaceV.Magnitude>650 or Jolt>420)
+            local lostRail = not S.Perch.Overview and (not Rail.Visible or N.R-N.L<10 or N.B-N.T<10)
+            if lostRail or Shake then
+                S.Perch=nil
+                S.Inside=InRect(S.Position,C,0)
+                S.Velocity=ClampV(SurfaceV*0.75+Vector2.new(0,-160),1200)
+                S.Spin=math.clamp(S.Velocity.X/90,-12,12)
+                Knock(S.Velocity,0.9)
+            else
+                S.Perch.Velocity=SurfaceV
+                S.Position=Vector2.new(Point.X,Point.Y-RY)
+                S.Velocity=Vector2.zero
+                S.Ground=true
+                S.Spin=0
+                S.Angle=math.atan2(math.sin(S.Angle),math.cos(S.Angle))*math.exp(-13*D)
+            end
+        end
+        if S.Grab then
+            if S.Grab.UserInputType==Enum.UserInputType.MouseButton1 then
+                trackPointer(nil)
+                if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then Release(nil,true) end
+            end
+            if S.Grab then
+                local Last=S.Position
+                local free=Last:Lerp(S.Target,1-math.exp(-42*D))
+                local left,right=SafeRange(Screen.L+RX,Screen.R-RX)
+                local top,bottom=SafeRange(Screen.T+RY,Screen.B-RY)
+                S.Position=Vector2.new(math.clamp(free.X,left,right),math.clamp(free.Y,top,bottom))
+                local hitX=(free.X<left and Last.X>left+0.5) or (free.X>right and Last.X<right-0.5)
+                local hitY=(free.Y<top and Last.Y>top+0.5) or (free.Y>bottom and Last.Y<bottom-0.5)
+                if hitX or hitY then
+                    local impulse=(S.Position-free)/D
+                    if impulse.Magnitude>100 then Knock(ClampV(impulse,1100),0.7) end
+                end
+                S.Throw=(S.Throw or Vector2.zero):Lerp(ClampV((S.Position-Last)/D,2000),1-math.exp(-19*D))
+                S.Velocity=S.Throw
+                S.Ragdoll=math.max(S.Ragdoll,0.5)
+                S.Spin=math.clamp(S.Spin+(S.Throw.X/110-S.Spin)*math.min(D*6,1),-13,13)
+                S.Angle=S.Angle+S.Spin*D
+                S.Angle=S.Angle+(math.clamp(S.Throw.X/480,-1.6,1.6)-S.Angle)*(1-math.exp(-5*D))
+                local function DragContact(R,PrevR)
+                    if InRect(S.Position,R,0) and not InRect(Last,PrevR,0) then
+                        Knock(ClampV(S.Throw*-0.65,1000),0.65)
+                    end
+                end
+                if Header.Visible then DragContact(H,S.Prev and S.Prev.H or H) end
+                if Rail.Visible then DragContact(N,S.Prev and S.Prev.N or N) end
+                if InRect(Last,C,0) ~= InRect(S.Position,C,0) then
+                    Knock(ClampV(S.Throw*-0.45,900),0.55)
+                end
+            end
+        end
+        if not S.Grab and not S.Perch then
+            local Old=S.Prev or Current
+            local Steps=math.max(1,math.ceil(D*120))
+            local Step=D/Steps
+            local function Interpolate(A,B,T)
+                return {L=A.L+(B.L-A.L)*T,T=A.T+(B.T-A.T)*T,R=A.R+(B.R-A.R)*T,B=A.B+(B.B-A.B)*T}
+            end
+            for I=1,Steps do
+                local A,B=(I-1)/Steps,I/Steps
+                S.Ground=false
+                S.Before=S.Position
+                S.Velocity=ClampV(S.Velocity+Vector2.new(0,900*Step),2200)
+                S.Position=S.Position+S.Velocity*Step
+                local NR=Interpolate(Old.N,N,B)
+                local PriorN=Interpolate(Old.N,N,A)
+                -- Give the rail top priority over the main rectangle when approached from above.
+                local BeforeFeet=S.Before.Y+RY
+                local AfterFeet=S.Position.Y+RY
+                local RailV=(NR.T-PriorN.T)/Step
+                local Approaching=S.Velocity.Y-RailV>=0 and BeforeFeet<=PriorN.T+5 and AfterFeet>=NR.T
+                local WithinRail=S.Position.X>=NR.L-RX*0.35 and S.Position.X<=NR.R+RX*0.35
+                local RailTopHit=false
+                if Rail.Visible and Approaching and WithinRail and NR.R-NR.L>10 and NR.B-NR.T>10 then
+                    local BeforeV=S.Velocity
+                    local VY,Hit=Reflect(BeforeV.Y,RailV,false,0.30)
+                    S.Position=Vector2.new(S.Position.X,NR.T-RY)
+                    S.Velocity=Vector2.new(BeforeV.X,VY)
+                    OnImpact(BeforeV,S.Velocity)
+                    RailTopHit=true
+                    if Hit==0 and math.abs(VY-RailV)<95 then
+                        S.Ground=true
+                        local Carry=math.clamp((NR.L-PriorN.L)/Step,-1900,1900)
+                        S.GroundVX=Carry
+                        S.Velocity=Vector2.new(Carry+(S.Velocity.X-Carry)*math.exp(-9*Step),RailV)
+                        if math.abs(BeforeV.X)<180 then RailSeat(NR,RX,RY,false) end
+                    end
+                end
+                if not RailTopHit and S.Inside then
+                    local Space = Interpolate(Old.C,C,B)
+                    local PriorSpace = Interpolate(Old.C,C,A)
+                    local function Overlaps(R)
+                        return R.L < Space.R-2 and R.R > Space.L+2 and R.T < Space.B-2 and R.B > Space.T+2
+                    end
+                    local HR = Interpolate(Old.H,H,B)
+                    if Header.Visible and Overlaps(HR) then Solid(HR,Interpolate(Old.H,H,A),Step,RX,RY) end
+                    if Rail.Visible and Overlaps(NR) then Solid(NR,Interpolate(Old.N,N,A),Step,RX,RY) end
+                    Bounds(Space,PriorSpace,Step,RX,RY,0.37)
+                    if S.Ground and math.abs(NR.T-Space.B)<=20 and math.abs(S.Velocity.X)<140 then
+                        RailSeat(NR,RX,RY,false)
+                    end
+                elseif not RailTopHit then
+                    if Rail.Visible then
+                        local Side=Solid(NR,PriorN,Step,RX,RY)
+                        if Side==3 and S.Ground and math.abs(S.Velocity.X)<180 then RailSeat(NR,RX,RY,false) end
+                    end
+                    if not S.Perch then
+                        Solid(Interpolate(Old.M,M,B),Interpolate(Old.M,M,A),Step,RX,RY)
+                        if Header.Visible then Solid(Interpolate(Old.H,H,B),Interpolate(Old.H,H,A),Step,RX,RY) end
+                    end
+                    Bounds(Screen,Screen,Step,RX,RY,0.30)
+                end
+                if S.Perch then
+                    S.Position=Vector2.new(N.L+(N.R-N.L)*S.Perch.Fraction,N.T-RY)
+                    S.Ground=true
+                    break
+                end
+                S.Spin=math.clamp(S.Spin,-13,13)*math.exp(-(S.Ground and 10 or 1.6)*Step)
+                S.Angle=S.Angle+S.Spin*Step
+                if S.Ground and not S.Down then
+                    S.Angle=math.atan2(math.sin(S.Angle),math.cos(S.Angle))*math.exp(-11*Step)
+                end
+            end
+        end
+        if S.Perch and not S.Perch.Overview and (S.Position.X < Screen.L or S.Position.X > Screen.R or S.Position.Y < Screen.T) then
+            S.Perch=nil; S.Inside=false; S.Ground=false
+            S.Position=Vector2.new(math.clamp(S.Position.X,Screen.L+RX,math.max(Screen.L+RX,Screen.R-RX)),math.max(Screen.T+RY,S.Position.Y))
+        end
+        S.Prev=Current
+        Pet.Size=UDim2.fromOffset(math.round(Size/1.22),math.round(Size/1.22))
+        Pose(D)
+        if S.Perch then
+            local Point = S.Perch.Overview and S.Perch.LastPoint or
+                Vector2.new(N.L+(N.R-N.L)*S.Perch.Fraction,N.T)
+            S.Position = Point - SeatOffset(math.round(Size/1.22)*1.22, RY)
+        end
+        Pet.Position=UDim2.fromOffset(S.Position.X-RootPos.X,S.Position.Y-RootPos.Y)
+        Pet.Visible=true
+    end))
+end
+
+
 function Library:CreateWindow(WindowInfo)
+    -- The mascot waits for startup and the target groupbox before it appears.
+    Library.MascotStartupReady = false
+    Library.MascotOverviewHeader = nil
+    Library.MascotWindowDragging = false
+    Library.MascotWatchWindowGesture = nil
     WindowInfo = Library:Validate(WindowInfo, Templates.Window)
     local ViewportSize: Vector2 = workspace.CurrentCamera.ViewportSize
     if RunService:IsStudio() and ViewportSize.X <= 5 and ViewportSize.Y <= 5 then
@@ -15336,6 +16161,15 @@ function Library:CreateWindow(WindowInfo)
             QueueResize(Groupbox)
             Tab.Groupboxes[Info.Name] = Groupbox
 
+            if WindowInfo.Mascot and typeof(Info.Name) == "string" and typeof(WindowInfo.MascotGroupbox) == "string" then
+                local Plain = Info.Name:gsub("<[^>]+>", "")
+                local Wanted = WindowInfo.MascotGroupbox:gsub("<[^>]+>", "")
+                local Current = Library.MascotOverviewHeader
+                if Plain == Wanted and (not Current or not Current.Parent) then
+                    Library.MascotOverviewHeader = GroupboxTop
+                end
+            end
+
             if Info.Visible == false then
                 Groupbox:Hide()
             end
@@ -17114,6 +17948,15 @@ function Library:CreateWindow(WindowInfo)
         DividerLine = DividerLine,
         TitleHolder = TitleHolder,
     })
+
+    if WindowInfo.Mascot then
+        CreateAvatarMascot(MainFrame, Container, TopBar, Tabs)
+        task.spawn(function()
+            repeat task.wait(0.1) until MainFrame.Visible or Library.Unloaded
+            task.wait(0.75)
+            Library.MascotStartupReady = true
+        end)
+    end
 
     return Window
 end
