@@ -389,6 +389,11 @@ local Templates = {
         --// Mascot (local-only 3D avatar pet) \\--
         Mascot = false,
         MascotGroupbox = "Overview",
+        MascotScream = "", -- asset id or {id, id, ...}; one is picked at random
+        MascotHit = "",
+        MascotSlipSound = "",
+        MascotInteract = false, -- true lets him steal the cursor (needs mousemoverel)
+        Seasonal = true,
 
         --// Window Snapping \\--
         Snapping = false,
@@ -5039,6 +5044,9 @@ do
         local BarLine = New("Frame", { Name = "FxBarLine", BackgroundColor3 = "OutlineColor", Visible = false, ZIndex = 5, Parent = MainFrame })
 
         local Handle = New("TextButton", { BackgroundColor3 = "MainColor", Text = "", ZIndex = 5, Parent = MainFrame })
+        local HandleCorner = Instance.new("UICorner")
+        HandleCorner.CornerRadius = UDim.new(0, 0)
+        HandleCorner.Parent = Handle
         local Arrow = Library:CreateIcon(Library:GetIcon("chevron-up"), {
             AnchorPoint = Vector2.new(0.5, 0.5),
             ImageColor3 = "FontColor",
@@ -5085,6 +5093,7 @@ do
 
             Float.Visible = Floating and MainFrame.Visible
             Handle.Parent, Tabs.Parent, Clip.Parent = Host, Host, Host
+            HandleCorner.CornerRadius = UDim.new(0, Floating and Library.CornerRadius or 0)
             Parts.DividerLine.Visible = Mode == "Left"
 
             Layout.FillDirection = Row and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
@@ -5118,10 +5127,10 @@ do
             local List = Buttons()
             local Available = Floating and Float.Size.X.Offset - 46 or MainFrame.AbsoluteSize.X / Library.DPIScale - 30
             local Height = Floating and Float.Size.Y.Offset or 44
-            local TabWidth = math.max(90, math.floor(Available / math.max(#List, 1)))
+            local TabWidth = (Window:IsSidebarCompacted() and Row) and 52 or math.max(90, math.floor(Available / math.max(#List, 1)))
             Layout.HorizontalAlignment = (Row and TabWidth * #List <= Available) and Enum.HorizontalAlignment.Center or Enum.HorizontalAlignment.Left
 
-            local Compact = Mode == "Left" and Window:IsSidebarCompacted()
+            local Compact = Window:IsSidebarCompacted()
             for _, Button in List do
                 Button.Size = Row and UDim2.fromOffset(TabWidth, Height) or UDim2.new(1, 0, 0, 40)
 
@@ -5129,7 +5138,7 @@ do
                 if Label and not Compact then Label.Visible = true end
 
                 if Label and Holder then
-                    local Fitted = math.min(TabWidth, Label.TextBounds.X / Library.DPIScale + 56)
+                    local Fitted = Compact and TabWidth or math.min(TabWidth, Label.TextBounds.X / Library.DPIScale + 56)
                     Holder.AnchorPoint = Vector2.new(0.5, 0.5)
                     Holder.Position = UDim2.fromScale(0.5, 0.5)
                     Holder.Size = Row and UDim2.new(0, Fitted, 0, math.min(Height, 44)) or UDim2.fromScale(1, 1)
@@ -5152,9 +5161,6 @@ do
         end
 
         function Library:SetTabMode(Mode)
-            if Mode ~= "Left" and Window:IsSidebarCompacted() then
-                Window:SetCompact(false)
-            end
             if Mode == "Floating" and Library.Fx.TabMode ~= "Floating" then
                 TakeShape()
             end
@@ -5509,6 +5515,65 @@ do
         Add("AddSlider", "OutlineLength", { Text = "Zap length", Min = 30, Max = 300, Rounding = 0 })
         Groupbox:AddDivider()
         Library:AddAudioControls(Groupbox, Prefix)
+
+        -- Seasonal window decorations
+        if Library.Seasonal then
+            Groupbox:AddDivider()
+            Groupbox:AddDropdown(Prefix .. "SeasonPick", {
+                Text = "Seasonal event",
+                Values = { "Christmas", "Halloween", "Thanksgiving", "New Year" },
+                Default = Library.Seasonal.Pick,
+                Callback = function(Value)
+                    Library.Seasonal.Pick = Value
+                    if Library.RefreshSeasonal then Library:RefreshSeasonal() end
+                end,
+            })
+            Groupbox:AddToggle(Prefix .. "SeasonOn", {
+                Text = "Seasonal ui change",
+                Default = Library.Seasonal.Enabled,
+                Callback = function(Value)
+                    Library.Seasonal.Enabled = Value
+                    if Library.RefreshSeasonal then Library:RefreshSeasonal() end
+                end,
+            })
+            Groupbox:AddToggle(Prefix .. "SeasonKeep", {
+                Text = "Keep seasonal ui",
+                Default = Library.Seasonal.Keep,
+                Callback = function(Value)
+                    Library.Seasonal.Keep = Value
+                    if Library.RefreshSeasonal then Library:RefreshSeasonal() end
+                end,
+            })
+        end
+
+        -- Mascot controls
+        local Api = Library.MascotApi
+        if Api then
+            Groupbox:AddDivider()
+            Groupbox:AddInput(Prefix .. "MascotUser", {
+                Text = "Mascot username",
+                Placeholder = "Roblox username, press enter",
+                Finished = true,
+                ClearTextOnFocus = false,
+                Callback = function(Value) Api.SetUser(Value) end,
+            })
+            local Kinds = { "Random" }
+            for _, Name in ipairs(Api.BallNames) do table.insert(Kinds, Name) end
+            local BallPick = "Random"
+            Groupbox:AddDropdown(Prefix .. "MascotBall", {
+                Text = "Ball",
+                Values = Kinds,
+                Default = "Random",
+                Callback = function(Value) BallPick = Value end,
+            })
+            Groupbox:AddButton({ Text = "Spawn ball", Func = function() Api.SpawnBall(BallPick) end })
+            Groupbox:AddButton({ Text = "Remove ball", Func = function() Api.RemoveBall() end })
+            Groupbox:AddToggle(Prefix .. "MascotGrab", {
+                Text = "Mascot can grab cursor",
+                Default = Library.MascotInteract == true,
+                Callback = function(Value) Library.MascotInteract = Value end,
+            })
+        end
     end
 end
 do
@@ -12958,8 +13023,11 @@ function Library:Notify(...)
 end
 
 -- A local-only 3D avatar pet. Its simulation uses GUI pixels, never world physics.
-local function CreateAvatarMascot(Main, Content, Header, Rail)
+local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
     local REST_SECONDS = 0.85
+    local IDLE_TO_SLEEP = 90   -- seconds seated without interaction before he lies down
+    local ZZZ_AFTER = 60       -- seconds asleep before the Z's start floating
+    Library.MascotInfo = {Visible=false, X=0, FeetY=0, RX=10, RY=20, Ground=false, Moving=false}
     local RISE_SECONDS = 0.27
     local Player = Players.LocalPlayer
     if not Player then return end
@@ -12971,7 +13039,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
     Pet.BorderSizePixel = 0
     Pet.AnchorPoint = Vector2.new(0.5, 0.5)
     Pet.Size = UDim2.fromOffset(84, 84)
-    Pet.ZIndex = 8
+    Pet.ZIndex = 15
     Pet.Active = true
     Pet.Selectable = false
     Pet.Visible = false
@@ -12987,7 +13055,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
     View.LightColor = Color3.fromRGB(255, 250, 242)
     View.LightDirection = Vector3.new(-1, -1, -2)
     View.Active = false
-    View.ZIndex = 8
+    View.ZIndex = 15
     View.Parent = Pet
     local World = Instance.new("WorldModel")
     World.Parent = View
@@ -13001,9 +13069,59 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
         Clock = 0, Pose = 0, Facing = 0, Generation = 0, Prev = nil,
         Ragdoll = 0, Impact = Vector2.zero, LastPoseVelocity = Vector2.zero,
         Perch = nil, Still = 0, Down = false, DownBlend = 0, DownSide = 1, SnapPose = false,
-        GroundVX = 0, LastRadiusY = nil, Rise = nil}
+        GroundVX = 0, LastRadiusY = nil, Rise = nil,
+        Tracks = {}, AnimOK = false, WalkBlend = 0, WalkDir = 1, WalkPx = 0, Mode = nil,
+        AI = {State="Idle", Timer=2}, Throws = {}, RevengeCD = 0, NextBeg = os.clock()+math.random(60,150),
+        LastInteract = os.clock(), Sleeping = false, Emote = nil, Climb = nil, ClimbMoving = false,
+        Hold = nil, Ctx = nil, Ball = nil, Banana = nil, OverrideId = nil}
     local Rig, Joints, Focus, Distance, RigHeight = nil, {}, Vector3.zero, 10, 5
     local SeatMarker
+    local Cfg = Config or {}
+    local StartRevenge
+    local R15Anims = {Walk="rbxassetid://507777826", Climb="rbxassetid://507765644"}
+    local R6Anims = {Walk="rbxassetid://180426354", Climb="rbxassetid://180436334"}
+    local function IdList(V)
+        local Out = {}
+        local function Add(X)
+            X = tostring(X or ""):gsub("%s+", "")
+            if X == "" or X == "0" or X == "nil" then return end
+            if X:match("^%d+$") then X = "rbxassetid://"..X end
+            Out[#Out+1] = X
+        end
+        if typeof(V) == "table" then
+            for _, X in ipairs(V) do Add(X) end
+        else
+            Add(V)
+        end
+        return Out
+    end
+    local ScreamIds, HitIds, SlipIds = IdList(Cfg.Scream), IdList(Cfg.Hit), IdList(Cfg.Slip)
+    -- Picks one id from the list at random; an empty list plays nothing.
+    local function PlayFrom(List, Volume)
+        if #List == 0 then return nil end
+        local Snd = Instance.new("Sound")
+        Snd.SoundId = List[math.random(#List)]
+        Snd.Volume = Volume or 1
+        Snd.Parent = Pet
+        Snd:Play()
+        Snd.Ended:Once(function() Snd:Destroy() end)
+        task.delay(12, function() if Snd.Parent then Snd:Destroy() end end)
+        return Snd
+    end
+    -- True when the gui and every ancestor up to the ScreenGui is visible.
+    local function Shown(Gui)
+        local Node = Gui
+        while Node and Node ~= ScreenGui do
+            if Node:IsA("GuiObject") and not Node.Visible then return false end
+            Node = Node.Parent
+        end
+        return Node == ScreenGui
+    end
+    local function SetEmote(Kind, Dur, Extra)
+        local E = {Kind=Kind, T=0, Dur=Dur}
+        if Extra then for K, V in pairs(Extra) do E[K] = V end end
+        S.Emote = E
+    end
     local function ClampV(V, Max)
         return V.Magnitude > Max and V.Unit * Max or V
     end
@@ -13024,6 +13142,10 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
     local function Knock(Impulse, Strength)
         S.Ragdoll = math.max(S.Ragdoll, Strength or 0.65)
         S.Still = 0
+        S.Sleeping = false
+        S.Climb, S.ClimbMoving, S.Mode, S.Emote, S.SoftUntil = nil, false, nil, nil, nil
+        S.LastInteract = os.clock()
+        if not S.Hold then S.AI = {State="Idle", Timer=2.5} end
         if not S.Down or S.Rise then
             S.DownSide = math.abs(Impulse.X) > 20 and (Impulse.X < 0 and -1 or 1) or (S.Spin < 0 and -1 or 1)
         end
@@ -13041,6 +13163,16 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
     end
     local function OnImpact(Before, After)
         local Change = After-Before
+        local Now = os.clock()
+        -- Planned hops and wall steps land softly instead of ragdolling him.
+        if S.SoftUntil and Now < S.SoftUntil and Change.Magnitude < 1100 then
+            if Change.Magnitude > 60 then S.SoftUntil = nil end
+            return
+        end
+        if Change.Magnitude > 260 and Now-(S.LastHit or 0) > 0.35 then
+            S.LastHit = Now
+            PlayFrom(HitIds, 1)
+        end
         if Change.Magnitude > 115 then
             Knock(Change, math.clamp(0.35+Change.Magnitude/900,0.45,1.25))
         end
@@ -13125,7 +13257,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
         local Version = S.Generation
         task.spawn(function()
             local Model
-            if Character then
+            if Character and not S.OverrideId then
                 Character:WaitForChild("Humanoid", 5)
                 Character:WaitForChild("HumanoidRootPart", 5)
                 local Was = Character.Archivable
@@ -13138,7 +13270,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
             end
             if Model and not (Model:FindFirstChild("HumanoidRootPart") or Model.PrimaryPart) then Model:Destroy(); Model=nil end
             if not Model then
-                local OK, Copy = pcall(function() return Players:CreateHumanoidModelFromUserId(Player.UserId) end)
+                local OK, Copy = pcall(function() return Players:CreateHumanoidModelFromUserId(S.OverrideId or Player.UserId) end)
                 if OK then Model = Copy end
             end
             if not Model then return end
@@ -13216,16 +13348,40 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
             Distance = Extent / (2*math.tan(math.rad(Cam.FieldOfView/2))) * 1.43 + Size.Z/2
             if Rig then Rig:Destroy() end
             Rig, Joints = Model, NewJoints
+            for _, T in pairs(S.Tracks) do pcall(function() T:Stop(0) end) end
+            S.Tracks, S.AnimOK = {}, false
+            local RigHum2 = Model:FindFirstChildOfClass("Humanoid")
+            if RigHum2 then
+                local Anim = RigHum2:FindFirstChildOfClass("Animator") or Instance.new("Animator", RigHum2)
+                for Name, Id in pairs(IsR15 and R15Anims or R6Anims) do
+                    local A = Instance.new("Animation")
+                    A.AnimationId = Id
+                    local OK, Track = pcall(function() return Anim:LoadAnimation(A) end)
+                    if OK and Track then
+                        Track.Looped = true
+                        Track.Priority = Enum.AnimationPriority.Action
+                        S.Tracks[Name] = Track
+                    end
+                end
+                local Mine = S.Tracks
+                task.spawn(function()
+                    for _ = 1, 25 do
+                        if S.Tracks ~= Mine or not Mine.Walk then return end
+                        if Mine.Walk.Length > 0 then S.AnimOK = true return end
+                        task.wait(0.1)
+                    end
+                end)
+            end
             S.Ready = true
             FitCamera()
         end)
     end
     Rebuild(Player.Character)
     Library:GiveSignal(Player.CharacterAdded:Connect(function(Character)
-        task.delay(0.45, function() if Pet.Parent and Player.Character == Character then Rebuild(Character) end end)
+        task.delay(0.45, function() if Pet.Parent and Player.Character == Character and not S.OverrideId then Rebuild(Character) end end)
     end))
     Library:GiveSignal(Player.CharacterAppearanceLoaded:Connect(function(Character)
-        if Character == Player.Character and Pet.Parent then Rebuild(Character) end
+        if Character == Player.Character and Pet.Parent and not S.OverrideId then Rebuild(Character) end
     end))
 
     -- A rail or header gesture is the only window motion that can shake a seated avatar loose.
@@ -13264,10 +13420,11 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
         return math.sqrt((halfWidth*c)^2+(halfHeight*s)^2), math.sqrt((halfHeight*c)^2+(halfWidth*s)^2)
     end
     local function Begin(Input)
-        if S.Grab or not S.Ready or not Pet.Visible then return end
+        if S.Grab or S.Hold or not S.Ready or not Pet.Visible then return end
         if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then return end
         Gesture = nil
         S.Grab = Input
+        S.PressPos = S.Position
         S.Perch = nil
         S.Still = 0
         Knock(Vector2.new(0,-160),0.75)
@@ -13279,6 +13436,73 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
         S.PressTime = os.clock()
         table.clear(samples)
         samplePointer(S.LastPointer,S.PressTime)
+    end
+    -- Switch the mascot to any Roblox user (empty = your own avatar).
+    local function SetUser(Name)
+        Name = tostring(Name or ""):match("^%s*(.-)%s*$")
+        if Name == "" then
+            S.OverrideId = nil
+            Rebuild(Player.Character)
+            return
+        end
+        task.spawn(function()
+            local OK, Id = pcall(function() return Players:GetUserIdFromNameAsync(Name) end)
+            if not OK or not Id then
+                Library:Notify({Title = "Mascot", Description = "No Roblox user named " .. Name, Time = 4})
+                return
+            end
+            S.OverrideId = Id
+            Rebuild(nil)
+        end)
+    end
+    -- One click sits him on the nearest suitable surface.
+    local function ClickSit(RX, RY)
+        local Ctx = S.Ctx
+        local FeetY = S.Position.Y + RY
+        local X = S.Position.X
+        local Best, BestD
+        local function Offer(Gui, Edge, Dd, L, R)
+            if Dd > 240 or X < L-RX*0.3 or X > R+RX*0.3 then return end
+            if not BestD or Dd < BestD then
+                BestD = Dd
+                Best = {Gui=Gui, Edge=Edge, Frac=math.clamp((X-L)/math.max(1,R-L), 0.04, 0.96)}
+            end
+        end
+        local Point = overviewSeatPoint()
+        if Point and math.abs(Point.Y-FeetY) < 240 and math.abs(Point.X-X) < 140 then
+            S.AI = {State="Idle", Timer=2}
+            return sitOnOverview(RY)
+        end
+        if Ctx and Ctx.UIOpen then
+            for _, P in ipairs(Ctx.Plats) do Offer(P.Gui, "T", math.abs(P.Y-FeetY), P.L, P.R) end
+            if Rail.Visible and Shown(Rail) then
+                local R = Rect(Rail)
+                Offer(Rail, "T", math.abs(R.T-FeetY), R.L, R.R)
+            end
+            local M = Rect(Main)
+            Offer(Main, "T", math.abs(M.T-FeetY), M.L, M.R)
+            if S.Inside then
+                local C = Rect(Content)
+                Offer(Content, "B", math.abs(C.B-FeetY), C.L, C.R)
+            end
+        end
+        local Sc = Rect(ScreenGui)
+        Offer(ScreenGui, "B", math.abs(Sc.B-FeetY), Sc.L, Sc.R)
+        if not Best then return false end
+        local Gui, Edge, Frac = Best.Gui, Best.Edge, Best.Frac
+        local function Fn()
+            if not Gui.Parent or not Shown(Gui) then return nil end
+            local R = Rect(Gui)
+            return Vector2.new(R.L+(R.R-R.L)*Frac, Edge == "T" and R.T or R.B)
+        end
+        local P0 = Fn()
+        if not P0 then return false end
+        S.Perch = {Fn=Fn, Velocity=Vector2.zero, LastPoint=P0, Screen=(Gui == ScreenGui)}
+        S.Rise, S.Down, S.DownBlend, S.Sleeping, S.Climb = nil, false, 0, false, nil
+        S.Ground, S.Velocity, S.Spin, S.Ragdoll = true, Vector2.zero, 0, 0
+        S.Position = Vector2.new(P0.X, P0.Y-RY)
+        S.AI = {State="Idle", Timer=2}
+        return true
     end
     local function Release(Input, Throw)
         if not S.Grab then return end
@@ -13301,11 +13525,26 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
             S.Position=Vector2.new(math.clamp(S.Target.X,screen.L,screen.R),math.clamp(S.Target.Y,screen.T,screen.B))
         end
         S.Grab = nil
-        S.Inside = InRect(S.Position, Rect(Content), 0)
+        S.Inside = Main.Visible and Library.Toggled ~= false and InRect(S.Position, Rect(Content), 0)
         S.Velocity = Throw and ClampV(velocity,1800) or Vector2.zero
         local Scale=math.clamp(Library.DPIScale or 1,0.65,1.55)
         local Size=math.floor(102*Scale+0.5)
         local RX,RY=radii(Size)
+        local Now = os.clock()
+        S.LastInteract = Now
+        if Throw and Now-S.PressTime < 0.2 and S.Velocity.Magnitude < 70
+            and (S.Position-(S.PressPos or S.Position)).Magnitude < 14 and ClickSit(RX,RY) then
+            return
+        end
+        local Revenge = false
+        if Throw and S.Velocity.Magnitude > 650 then
+            table.insert(S.Throws, Now)
+            while #S.Throws > 0 and Now-S.Throws[1] > 40 do table.remove(S.Throws, 1) end
+            if #S.Throws >= 4 and Now > S.RevengeCD then
+                table.clear(S.Throws)
+                Revenge = true
+            end
+        end
         if Throw and S.Velocity.Magnitude < 180 then
             local point = overviewSeatPoint()
             local hip = S.Position + SeatOffset(Size,RY)
@@ -13324,8 +13563,10 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
         S.Spin = math.clamp(S.Velocity.X/125, -10, 10)
         S.Ground = false
         if Throw then Knock(S.Velocity*0.48,0.55) end
+        if Revenge and S.Ctx and StartRevenge then StartRevenge(S.Ctx, Now) end
     end
     Library:GiveSignal(Pet.InputBegan:Connect(Begin))
+    Library:GiveSignal(Pet.MouseEnter:Connect(function() S.LastInteract = os.clock() end))
     Library:GiveSignal(UserInputService.InputChanged:Connect(function(Input)
         if Gesture then
             local IsPointer = Gesture.Input == Input or
@@ -13378,7 +13619,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
             local Wall=Speed("B")
             VY,Hit=Reflect(VY, Wall, false, Restitution)
             if Hit==0 and math.abs(VY-Wall) < 95 then
-                VY=Wall; S.Ground=true
+                VY=Wall; S.Ground=true; S.SupL,S.SupR=L,RR
                 local Carry=math.clamp((R.L-Prev.L)/Dt,-1900,1900)
                 S.GroundVX=Carry
                 VX=Carry+(VX-Carry)*math.exp(-9*Dt)
@@ -13415,7 +13656,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
         elseif Side==3 then
             Y=T; VY,Hit=Reflect(VY,Wall,false,0.34)
             if Hit==0 and math.abs(VY-Wall)<95 then
-                S.Ground=true; VY=Wall
+                S.Ground=true; VY=Wall; S.SupL,S.SupR=R.L,R.R
                 local Carry=math.clamp((R.L-Prev.L)/Dt,-1900,1900)
                 S.GroundVX=Carry
                 VX=Carry+(VX-Carry)*math.exp(-9*Dt)
@@ -13425,12 +13666,19 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
         OnImpact(BeforeV,S.Velocity)
         return Side
     end
+    -- ======================================================================
+    -- Pose: springs per Motor6D, plus walk / emote / sleep layers
+    -- ======================================================================
     local function Pose(Dt)
+        if S.Emote then
+            S.Emote.T = S.Emote.T + Dt
+            if S.Emote.T >= S.Emote.Dur then S.Emote = nil end
+        end
         local Resting = S.Ground and not S.Grab and (S.Perch ~= nil or math.abs(S.Velocity.X-S.GroundVX)<55)
         S.Still = Resting and S.Still+Dt or 0
         S.Ragdoll = math.max(0,S.Ragdoll-Dt*(Resting and 2.4 or 0.7))
-        local Lying = S.Down and Resting and S.Still>0.12
-        if Lying and not S.Rise and S.Still >= REST_SECONDS then
+        local Lying = (S.Down and Resting and S.Still>0.12) or (S.Sleeping and Resting)
+        if Lying and not S.Rise and not S.Sleeping and S.Still >= REST_SECONDS then
             S.Rise = {Time=0, Unsupported=0, Angle=math.atan2(math.sin(S.Angle), math.cos(S.Angle)), Blend=S.DownBlend}
             S.Spin = 0
         end
@@ -13470,8 +13718,29 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
         local Speed = math.clamp(S.Velocity.X/500,-1,1)
         local Accel = ClampV((S.Velocity-S.LastPoseVelocity)/math.max(Dt,1/240),6500)
         S.LastPoseVelocity = S.Velocity
+        local E = S.Emote
+        local Walking = S.Mode == "Walk" and S.Ground and not S.Grab and not S.Down and not S.Rise
+            and S.Ragdoll <= 0.05 and S.Perch == nil
         local TargetFacing=Speed*0.55 + math.sin(S.Clock*1.5)*0.055
+        if Walking then TargetFacing = S.WalkDir*1.25
+        elseif S.Climb then TargetFacing = 0
+        elseif E and E.Kind == "Look" then TargetFacing = math.sin(S.Clock*1.6)*0.85
+        elseif E and E.Kind == "Point" then TargetFacing = E.Dir*0.55 end
         S.Facing = S.Facing+(TargetFacing-S.Facing)*(1-math.exp(-7*Dt))
+
+        -- Default Roblox animations (R6 / R15 ids) with a procedural fallback.
+        S.WalkBlend = S.WalkBlend + (((Walking and not S.AnimOK) and 1 or 0)-S.WalkBlend)*(1-math.exp(-10*Dt))
+        for Name, Track in pairs(S.Tracks) do
+            local Want = (Name == "Walk" and Walking and S.AnimOK) or (Name == "Climb" and S.Climb ~= nil)
+            if Want then
+                if not Track.IsPlaying then Track:Play(0.15) end
+                if Name == "Walk" then Track:AdjustSpeed(math.clamp(S.WalkPx/78,0.5,2.4))
+                else Track:AdjustSpeed(S.ClimbMoving and 1 or 0) end
+            elseif Track.IsPlaying then
+                Track:Stop(0.15)
+            end
+        end
+
         local Steps=math.max(1,math.ceil(Dt*180))
         local Step=Dt/Steps
         for _, Entry in ipairs(Joints) do
@@ -13486,6 +13755,27 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
             elseif N:find("neck",1,true) then X=0.04*math.sin(S.Clock*2); Z=-Speed*0.10
             elseif N:find("waist",1,true) then X=Bend*0.10; Z=Speed*0.10 end
             local Weight=Entry.Weight or 1
+            local Shoulder = N:find("shoulder",1,true) ~= nil
+            if S.WalkBlend > 0.01 then
+                local Ph = S.Clock*9
+                if N:find("hip",1,true) then X = X + Side*math.sin(Ph)*0.75*S.WalkBlend
+                elseif N:find("knee",1,true) then X = X - math.max(0, Side*math.cos(Ph))*0.9*S.WalkBlend
+                elseif Shoulder then X = X - Side*math.sin(Ph)*0.6*S.WalkBlend end
+            end
+            if E and not S.Rise and not Lying then
+                local F = math.clamp(E.T/E.Dur,0,1)
+                if E.Kind == "Wave" and Shoulder and Side == 1 then X=0; Z=2.7+math.sin(S.Clock*10)*0.28
+                elseif E.Kind == "Wave" and N:find("elbow",1,true) and Side == 1 then
+                    X=(Entry.R15 and 1 or -1)*(0.5+math.sin(S.Clock*10)*0.4)
+                elseif E.Kind == "Point" and Shoulder and Side == E.Dir then X=0; Z=E.Dir*(E.Up and 2.6 or 1.55)
+                elseif E.Kind == "Cheer" and Shoulder then X=0; Z=Side*(2.7+math.sin(S.Clock*14)*0.2)
+                elseif E.Kind == "Look" and N:find("neck",1,true) then Z=math.sin(S.Clock*2.2)*0.5
+                elseif E.Kind == "Kick" then
+                    local Sw = math.sin(math.pi*F)
+                    if N:find("hip",1,true) and Side == 1 then X = X + 1.0*Sw
+                    elseif N:find("knee",1,true) and Side == 1 and Entry.R15 then X = X - 0.7*Sw end
+                end
+            end
             if Lying or S.Rise then
                 local StandX, StandY, StandZ = X, Y, Z
                 -- Unfold the limbs progressively while the torso rolls upright.
@@ -13520,7 +13810,9 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
             end
             local Limit=(Weight<0.6 and 0.55 or 1.9)
             if S.SnapPose then Entry.X,Entry.Y,Entry.Z=X,Y,Z; Entry.WX,Entry.WY,Entry.WZ=0,0,0 end
-            -- The hips and knees need a wider range than neck/waist for a seated pose.
+            local Side2 = Entry.Hinge and 0.12 or Limit
+            local ZMax = Side2*0.85
+            if E and Shoulder and (E.Kind == "Wave" or E.Kind == "Point" or E.Kind == "Cheer") then ZMax = 3.0 end
             for I=1,Steps do
                 local function Axis(A,V,T,F,Max,Min)
                     if Min then T=math.clamp(T,Min,Max) else Min=-Max end
@@ -13529,11 +13821,9 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
                     if A>Max then A=Max; V=-math.abs(V)*0.15 elseif A < Min then A=Min; V=math.abs(V)*0.15 end
                     return A,V
                 end
-                -- R15 hinges (elbow/knee) only flex on X; R6 and ball joints keep the original limits.
-                local Side2 = Entry.Hinge and 0.12 or Limit
                 Entry.X,Entry.WX=Axis(Entry.X,Entry.WX,X,FX,Entry.MaxX or Limit,Entry.MinX)
                 Entry.Y,Entry.WY=Axis(Entry.Y,Entry.WY,Y,FY,Side2*0.65)
-                Entry.Z,Entry.WZ=Axis(Entry.Z,Entry.WZ,Z,FZ,Side2*0.85)
+                Entry.Z,Entry.WZ=Axis(Entry.Z,Entry.WZ,Z,FZ,ZMax)
             end
             if Entry.Joint.Parent then
                 Entry.Joint.C0=CFrame.new(Entry.Base.Position)*CFrame.Angles(Entry.X,Entry.Y,Entry.Z)*Entry.Base.Rotation
@@ -13543,12 +13833,461 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
         S.Impact=S.Impact*math.exp(-7*Dt)
         FitCamera()
     end
+
+    -- ======================================================================
+    -- Zzz particles while sleeping
+    -- ======================================================================
+    local ZList = {}
+    local function ClearZ()
+        for _, Z in ipairs(ZList) do Z.Gui:Destroy() end
+        table.clear(ZList)
+    end
+    local function UpdateZ(D, RootPos, Now)
+        if S.Sleeping and S.SleepStart and Now - S.SleepStart > ZZZ_AFTER and Rig then
+            if Now >= (S.NextZ or 0) then
+                S.NextZ = Now + 1.5
+                local Head = Rig:FindFirstChild("Head")
+                if Head then
+                    local P = Cam:WorldToViewportPoint(Head.Position)
+                    local Label = Instance.new("TextLabel")
+                    Label.BackgroundTransparency = 1
+                    Label.Text = "Z"
+                    Label.Font = Enum.Font.GothamBold
+                    Label.TextColor3 = Color3.fromRGB(225, 238, 255)
+                    Label.TextStrokeTransparency = 0.4
+                    Label.TextSize = 14
+                    Label.AnchorPoint = Vector2.new(0.5, 0.5)
+                    Label.Size = UDim2.fromOffset(24, 24)
+                    Label.ZIndex = 16
+                    Label.Parent = ScreenGui
+                    ZList[#ZList+1] = {Gui=Label, Pos=View.AbsolutePosition+Vector2.new(P.X,P.Y), T=0,
+                        Phase=math.random()*6.28, Big=0.7+math.random()*0.6}
+                end
+            end
+        end
+        for I=#ZList,1,-1 do
+            local Z = ZList[I]
+            Z.T = Z.T + D
+            local A = Z.T/2.6
+            if A >= 1 or not Z.Gui.Parent then
+                Z.Gui:Destroy()
+                table.remove(ZList,I)
+            else
+                Z.Pos = Z.Pos + Vector2.new(math.sin(Z.T*2+Z.Phase)*12*D, -30*D)
+                Z.Gui.Position = UDim2.fromOffset(Z.Pos.X-RootPos.X, Z.Pos.Y-RootPos.Y)
+                Z.Gui.TextSize = math.floor((14+14*A)*Z.Big)
+                Z.Gui.TextTransparency = A > 0.6 and (A-0.6)/0.4 or 0
+                Z.Gui.TextStrokeTransparency = 0.4+0.6*A
+                Z.Gui.Rotation = math.sin(Z.T*2+Z.Phase)*12
+            end
+        end
+    end
+
+    -- ======================================================================
+    -- Ball (soccer, basketball, beach ball ...) with its own screen-space physics
+    -- ======================================================================
+    local BallKinds = {
+        ["Soccer ball"] = {Emoji="⚽"}, ["Basketball"] = {Emoji="🏀"}, ["Volleyball"] = {Emoji="🏐"},
+        ["Tennis ball"] = {Emoji="🎾"}, ["Football"] = {Emoji="🏈"}, ["Baseball"] = {Emoji="⚾"},
+        ["Bowling ball"] = {Emoji="🎳"}, ["Eight ball"] = {Emoji="🎱"}, ["Beach ball"] = {Beach=true},
+    }
+    local BallNames = {"Soccer ball","Basketball","Volleyball","Tennis ball","Football","Baseball","Bowling ball","Eight ball","Beach ball"}
+    local function RemoveBall()
+        if S.Ball then
+            if S.Ball.Gui then S.Ball.Gui:Destroy() end
+            S.Ball = nil
+        end
+    end
+    local function SpawnBall(Kind)
+        RemoveBall()
+        if not BallKinds[Kind] then Kind = BallNames[math.random(#BallNames)] end
+        local Def = BallKinds[Kind]
+        local Gui = Instance.new("TextButton")
+        Gui.Name = "MascotBall"
+        Gui.AutoButtonColor = false
+        Gui.AnchorPoint = Vector2.new(0.5, 0.5)
+        Gui.BorderSizePixel = 0
+        Gui.ZIndex = 14
+        Gui.Selectable = false
+        if Def.Beach then
+            Gui.Text = ""
+            Gui.BackgroundColor3 = Color3.new(1,1,1)
+            local Round = Instance.new("UICorner"); Round.CornerRadius = UDim.new(1,0); Round.Parent = Gui
+            local Stripes = Instance.new("UIGradient")
+            Stripes.Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.fromRGB(235,60,60)), ColorSequenceKeypoint.new(0.2, Color3.fromRGB(235,60,60)),
+                ColorSequenceKeypoint.new(0.2, Color3.fromRGB(255,255,255)), ColorSequenceKeypoint.new(0.4, Color3.fromRGB(255,255,255)),
+                ColorSequenceKeypoint.new(0.4, Color3.fromRGB(60,140,235)), ColorSequenceKeypoint.new(0.6, Color3.fromRGB(60,140,235)),
+                ColorSequenceKeypoint.new(0.6, Color3.fromRGB(255,215,60)), ColorSequenceKeypoint.new(0.8, Color3.fromRGB(255,215,60)),
+                ColorSequenceKeypoint.new(0.8, Color3.fromRGB(60,200,110)), ColorSequenceKeypoint.new(1, Color3.fromRGB(60,200,110)),
+            })
+            Stripes.Rotation = 35
+            Stripes.Parent = Gui
+        else
+            Gui.BackgroundTransparency = 1
+            Gui.Text = Def.Emoji
+            Gui.TextColor3 = Color3.new(1,1,1)
+        end
+        Gui.Parent = ScreenGui
+        local Ctx = S.Ctx
+        local Spawn = S.Position + Vector2.new((math.random()<0.5 and -1 or 1)*90, -80)
+        S.Ball = {Gui=Gui, Pos=Spawn, Vel=Vector2.new(0,-120), Rot=0, R=15,
+            Inside = Ctx ~= nil and Ctx.UIOpen and InRect(Spawn, Rect(Content), 0)}
+        Gui.InputBegan:Connect(function(Input)
+            local B = S.Ball
+            if not B or B.Gui ~= Gui or B.Drag then return end
+            if Input.UserInputType ~= Enum.UserInputType.MouseButton1 and Input.UserInputType ~= Enum.UserInputType.Touch then return end
+            B.Drag = Input
+            B.Samples = {{P=InputPoint(Input), T=os.clock()}}
+        end)
+    end
+    Library:GiveSignal(UserInputService.InputEnded:Connect(function(Input)
+        local B = S.Ball
+        if not B or not B.Drag then return end
+        if Input ~= B.Drag and not (B.Drag.UserInputType == Enum.UserInputType.MouseButton1 and Input.UserInputType == Enum.UserInputType.MouseButton1) then return end
+        local First, Last = B.Samples[1], B.Samples[#B.Samples]
+        local V = Vector2.zero
+        if First and Last and Last.T-First.T > 0.01 then V = (Last.P-First.P)/(Last.T-First.T) end
+        B.Vel = ClampV(V, 1800)
+        B.Drag = nil
+        B.Inside = S.Ctx ~= nil and S.Ctx.UIOpen and InRect(B.Pos, Rect(Content), 0)
+    end))
+    local function BallStep(D, Ctx, Scale)
+        local B = S.Ball
+        if not B then return end
+        if not B.Gui.Parent then S.Ball = nil return end
+        B.R = 15*Scale
+        B.Gui.Size = UDim2.fromOffset(B.R*2, B.R*2)
+        B.Gui.TextSize = math.floor(B.R*1.7)
+        if B.Inside and not Ctx.UIOpen then B.Gui.Visible = false return end
+        B.Gui.Visible = true
+        local Root = ScreenGui.AbsolutePosition
+        if B.Drag then
+            local P = InputPoint(B.Drag)
+            local Now = os.clock()
+            B.Samples[#B.Samples+1] = {P=P, T=Now}
+            while #B.Samples > 1 and Now-B.Samples[1].T > 0.1 do table.remove(B.Samples,1) end
+            B.Pos = B.Pos:Lerp(P, 1-math.exp(-40*D))
+            B.Vel = Vector2.zero
+        else
+            local Steps = 3
+            local Step = D/Steps
+            for _=1,Steps do
+                local Before = B.Pos
+                B.Vel = ClampV(B.Vel + Vector2.new(0,900*Step), 2400)
+                B.Pos = B.Pos + B.Vel*Step
+                local Rest = 0.72
+                local function FloorHit(Y)
+                    B.Pos = Vector2.new(B.Pos.X, Y-B.R)
+                    if B.Vel.Y > 90 then B.Vel = Vector2.new(B.Vel.X*0.985, -B.Vel.Y*Rest) else B.Vel = Vector2.new(B.Vel.X*math.exp(-0.9*Step), 0) end
+                end
+                local function Top(R)
+                    if B.Vel.Y >= 0 and Before.Y+B.R <= R.T+5 and B.Pos.Y+B.R >= R.T and B.Pos.X >= R.L and B.Pos.X <= R.R then FloorHit(R.T) end
+                end
+                if B.Inside and Ctx.UIOpen then
+                    local Sp = Ctx.C
+                    if B.Pos.X < Sp.L+B.R then B.Pos = Vector2.new(Sp.L+B.R,B.Pos.Y); B.Vel = Vector2.new(math.abs(B.Vel.X)*Rest,B.Vel.Y) end
+                    if B.Pos.X > Sp.R-B.R then B.Pos = Vector2.new(Sp.R-B.R,B.Pos.Y); B.Vel = Vector2.new(-math.abs(B.Vel.X)*Rest,B.Vel.Y) end
+                    if B.Pos.Y < Sp.T+B.R then B.Pos = Vector2.new(B.Pos.X,Sp.T+B.R); B.Vel = Vector2.new(B.Vel.X,math.abs(B.Vel.Y)*Rest) end
+                    if B.Pos.Y+B.R >= Sp.B then FloorHit(Sp.B) end
+                    for _, P in ipairs(Ctx.Plats) do Top({L=P.L,R=P.R,T=P.Y}) end
+                else
+                    local Sc = Ctx.Screen
+                    if B.Pos.X < Sc.L+B.R then B.Pos = Vector2.new(Sc.L+B.R,B.Pos.Y); B.Vel = Vector2.new(math.abs(B.Vel.X)*Rest,B.Vel.Y) end
+                    if B.Pos.X > Sc.R-B.R then B.Pos = Vector2.new(Sc.R-B.R,B.Pos.Y); B.Vel = Vector2.new(-math.abs(B.Vel.X)*Rest,B.Vel.Y) end
+                    if B.Pos.Y+B.R >= Sc.B then FloorHit(Sc.B) end
+                    if Ctx.UIOpen then Top(Ctx.M); if Rail.Visible then Top(Ctx.N) end end
+                end
+                -- The mascot is a soft ellipse; the ball bounces off it.
+                local Ex = (B.Pos.X-S.Position.X)/(Ctx.RX+B.R)
+                local Ey = (B.Pos.Y-S.Position.Y)/(Ctx.RY+B.R)
+                local Len2 = Ex*Ex+Ey*Ey
+                if Len2 < 1 and not S.Perch then
+                    local Nrm = Len2 > 1e-4 and Vector2.new(Ex,Ey).Unit or Vector2.new(0,-1)
+                    B.Pos = S.Position + Vector2.new(Nrm.X*(Ctx.RX+B.R), Nrm.Y*(Ctx.RY+B.R))
+                    local Rv = B.Vel - S.Velocity
+                    local Dn = Rv:Dot(Nrm)
+                    if Dn < 0 then B.Vel = B.Vel - Nrm*(Dn*1.7) + Vector2.new(S.WalkDir*S.WalkPx*0.5,0) end
+                end
+            end
+            B.Vel = Vector2.new(B.Vel.X, B.Vel.Y)
+        end
+        B.Rot = B.Rot + (B.Vel.X/B.R)*D*57.3
+        B.Gui.Rotation = B.Rot % 360
+        B.Gui.Position = UDim2.fromOffset(B.Pos.X-Root.X, B.Pos.Y-Root.Y)
+    end
+    -- ======================================================================
+    -- Behaviour: idle, walking, jumping, climbing, ball play, banana, begging, cursor grab
+    -- ======================================================================
+    local function Walkable()
+        return S.Ground and not S.Grab and not S.Perch and not S.Down and S.Ragdoll <= 0.05 and not S.Rise and not S.Climb
+    end
+    local function SupRange(Ctx)
+        if S.SupL and S.SupR and S.SupR-S.SupL > 8 then return S.SupL, S.SupR end
+        return Ctx.Space.L+Ctx.RX, Ctx.Space.R-Ctx.RX
+    end
+    local function WalkTo(TargetX, SpeedMul, D, Ctx)
+        local Dx = TargetX - S.Position.X
+        if math.abs(Dx) < 5 then S.Mode = nil; S.WalkPx = 0; return true end
+        local Dir = Dx > 0 and 1 or -1
+        local Sp = 78*Ctx.Scale*SpeedMul
+        S.Position = Vector2.new(S.Position.X + Dir*math.min(math.abs(Dx), Sp*D), S.Position.Y)
+        S.Velocity = Vector2.new(0, S.Velocity.Y)
+        S.Mode, S.WalkDir, S.WalkPx = "Walk", Dir, Sp
+        return false
+    end
+    local function Hop(Vy, Vx)
+        S.Velocity = Vector2.new(Vx or 0, -Vy)
+        S.SoftUntil = os.clock() + 2.2
+        S.Ground = false
+        S.Mode = nil
+    end
+    local function SpawnBanana(Dir, Ctx, Now)
+        if S.Banana and S.Banana.Gui.Parent then return end
+        local L, R = SupRange(Ctx)
+        local BX = S.Position.X + Dir*(90+math.random()*110)
+        if BX < L+10 or BX > R-10 then return end
+        local Gui = Instance.new("TextLabel")
+        Gui.Name = "MascotBanana"
+        Gui.BackgroundTransparency = 1
+        Gui.Text = "🍌"
+        Gui.TextSize = math.floor(22*Ctx.Scale)
+        Gui.AnchorPoint = Vector2.new(0.5, 0.5)
+        Gui.Size = UDim2.fromOffset(26*Ctx.Scale, 26*Ctx.Scale)
+        Gui.ZIndex = 14
+        Gui.Parent = ScreenGui
+        S.Banana = {Gui=Gui, X=BX, FeetY=S.Position.Y+Ctx.RY, SupGui=S.SupGui, Born=Now}
+    end
+    local function Slip(Ctx)
+        local B = S.Banana
+        local Dir = (S.WalkDir ~= 0) and S.WalkDir or 1
+        if B then B.Gui:Destroy() end
+        S.Banana = nil
+        PlayFrom(SlipIds, 1.2)
+        S.Mode, S.Climb = nil, nil
+        S.Position = S.Position + Vector2.new(0,-6)
+        S.Ground = false
+        S.Velocity = Vector2.new(Dir*520, -1150)
+        S.Spin = Dir*13
+        Knock(Vector2.new(Dir*700, -1100), 1.3)
+        S.AI = {State="Idle", Timer=3}
+    end
+    local function PlanPlatform(Ctx)
+        local FeetY = S.Position.Y + Ctx.RY
+        local Cands = {}
+        for _, P in ipairs(Ctx.Plats) do
+            if P.Gui ~= S.SupGui then Cands[#Cands+1] = P end
+        end
+        local P = Cands[math.random(math.max(1,#Cands))]
+        if not P then return false end
+        local Lo, Hi = P.L+Ctx.RX, P.R-Ctx.RX
+        local TX = Hi > Lo and Lo+math.random()*(Hi-Lo) or (P.L+P.R)/2
+        local H = FeetY - P.Y
+        if H > 260*Ctx.Scale then
+            S.AI = {State="ClimbWalk", Target=P, Timer=18,
+                Wall=((P.L+P.R)/2 < (Ctx.Space.L+Ctx.Space.R)/2) and -1 or 1}
+        elseif H > 12 then
+            S.AI = {State="JumpUp", Target=P, TX=TX, Timer=10}
+        else
+            S.AI = {State="Walk", TargetX=TX, Timer=10, LastX=S.Position.X, Stuck=0}
+        end
+        return true
+    end
+    local function Decide(Ctx, Now)
+        local R = math.random()
+        local L, Rr = SupRange(Ctx)
+        if Ctx.UIOpen and not Ctx.Inside and Now > S.NextBeg and S.Position.Y+Ctx.RY > Ctx.M.B-30
+            and not InRect(S.Position, Ctx.M, 0) then
+            local Lo, Hi = math.max(Ctx.M.L+Ctx.RX, Ctx.Screen.L+Ctx.RX), math.min(Ctx.M.R-Ctx.RX, Ctx.Screen.R-Ctx.RX)
+            if Hi > Lo then
+                S.AI = {State="BegWalk", TargetX=Lo+math.random()*(Hi-Lo), Timer=12}
+                return
+            end
+        end
+        if S.Ball and S.Ball.Gui.Parent and R < 0.40 then
+            S.AI = {State="Play", Timer=14, Kicks=0, NextKick=0}
+            return
+        end
+        if Ctx.Inside and R < 0.58 and #Ctx.Plats > 0 and PlanPlatform(Ctx) then return end
+        if R < 0.82 and Rr-L > 40 then
+            local TX = L+math.random()*(Rr-L)
+            local Dir = TX > S.Position.X and 1 or -1
+            if math.random() < 0.2 then SpawnBanana(Dir, Ctx, Now) end
+            S.AI = {State="Walk", TargetX=TX, Timer=10, LastX=S.Position.X, Stuck=0}
+        elseif R < 0.93 then
+            local Kinds = {"Wave","Look","Cheer"}
+            local Kind = Kinds[math.random(#Kinds)]
+            local Dur = Kind == "Look" and 3 or 2.2
+            SetEmote(Kind, Dur)
+            S.AI = {State="Idle", Timer=Dur+0.8}
+        else
+            Hop(380+math.random()*120)
+            S.AI = {State="Idle", Timer=1.5}
+        end
+    end
+    local function InteractOK()
+        return Library.MascotInteract == true and typeof(mousemoverel) == "function"
+            and (typeof(isrbxactive) ~= "function" or isrbxactive())
+    end
+    local function AIStep(D, Ctx, Now)
+        local A = S.AI
+        if S.Climb then S.Mode = nil; return end
+        if not Walkable() then
+            S.Mode, S.WalkPx = nil, 0
+            if A.State ~= "Idle" and A.State ~= "Chase" and A.State ~= "Hold" and A.State ~= "Beg" then
+                S.AI = {State="Idle", Timer=1.2}
+            end
+            if S.Hold and (S.Down or S.Grab) then S.Hold = nil; S.AI = {State="Idle", Timer=2} end
+            return
+        end
+        local St = A.State
+        if St == "Idle" then
+            S.Mode, S.WalkPx = nil, 0
+            if S.Emote then return end
+            A.Timer = A.Timer - D
+            if A.Timer <= 0 then Decide(Ctx, Now) end
+        elseif St == "Walk" then
+            A.Timer = A.Timer - D
+            local Done = WalkTo(A.TargetX, 1, D, Ctx)
+            if math.abs(S.Position.X - A.LastX) < 0.2*D*78 then A.Stuck = A.Stuck + D else A.Stuck = 0 end
+            A.LastX = S.Position.X
+            if Done or A.Timer <= 0 or A.Stuck > 0.6 then S.Mode = nil; S.AI = {State="Idle", Timer=1+math.random()*3} end
+        elseif St == "JumpUp" then
+            A.Timer = A.Timer - D
+            local TX = math.clamp(A.TX, A.Target.L+Ctx.RX*0.5, A.Target.R-Ctx.RX*0.5)
+            if WalkTo(TX, 1.1, D, Ctx) then
+                local H = (S.Position.Y+Ctx.RY) - A.Target.Y
+                local Vy = math.sqrt(1800*math.max(H+55, 60))
+                Hop(Vy, math.clamp((A.TX-S.Position.X)*0.3, -160, 160))
+                S.AI = {State="Idle", Timer=2}
+            elseif A.Timer <= 0 then S.AI = {State="Idle", Timer=1} end
+        elseif St == "ClimbWalk" then
+            A.Timer = A.Timer - D
+            local Wx = A.Wall == -1 and (Ctx.Space.L+Ctx.RX*0.9) or (Ctx.Space.R-Ctx.RX*0.9)
+            if WalkTo(Wx, 1.1, D, Ctx) then
+                S.Climb = {Side=A.Wall, Gui=A.Target.Gui}
+                S.AI = {State="Idle", Timer=1}
+            elseif A.Timer <= 0 then S.AI = {State="Idle", Timer=1} end
+        elseif St == "Play" then
+            local B = S.Ball
+            if not B or not B.Gui.Parent then S.AI = {State="Idle", Timer=1}; return end
+            A.Timer = A.Timer - D
+            local Dx = B.Pos.X - S.Position.X
+            local Reach = Ctx.RX + B.R + 6
+            if math.abs(Dx) > Reach then
+                WalkTo(B.Pos.X - (Dx > 0 and 1 or -1)*(Reach-4), 1.5, D, Ctx)
+            else
+                S.Mode, S.WalkPx = nil, 0
+                S.WalkDir = Dx >= 0 and 1 or -1
+                if Now >= A.NextKick and math.abs(B.Pos.Y-S.Position.Y) < Ctx.RY+B.R then
+                    local Dir = Dx >= 0 and 1 or -1
+                    B.Vel = Vector2.new(Dir*(330+math.random()*320), -(180+math.random()*320))
+                    SetEmote("Kick", 0.3)
+                    A.NextKick = Now + 1.0
+                    A.Kicks = A.Kicks + 1
+                end
+            end
+            if A.Timer <= 0 or A.Kicks > 5 then S.Mode = nil; S.AI = {State="Idle", Timer=2} end
+        elseif St == "BegWalk" then
+            A.Timer = A.Timer - D
+            if WalkTo(A.TargetX, 1.2, D, Ctx) then
+                S.AI = {State="Beg", Timer=6, NextHop=Now+0.4}
+                SetEmote("Point", 1e9, {Dir=((Ctx.M.L+Ctx.M.R)/2 > S.Position.X) and 1 or -1, Up=true})
+            elseif A.Timer <= 0 or not Ctx.UIOpen then
+                S.NextBeg = Now + math.random(200,420)
+                S.AI = {State="Idle", Timer=2}
+            end
+        elseif St == "Beg" then
+            S.Mode = nil
+            A.Timer = A.Timer - D
+            if Now >= A.NextHop and S.Ground then
+                Hop(480)
+                A.NextHop = Now + 0.95
+            end
+            if A.Timer <= 0 or not Ctx.UIOpen then
+                S.Emote = nil
+                S.NextBeg = Now + math.random(200,420)
+                S.AI = {State="Idle", Timer=2}
+            end
+        elseif St == "Chase" then
+            if not InteractOK() then S.AI = {State="Idle", Timer=2}; return end
+            A.Timer = A.Timer - D
+            local Mouse = UserInputService:GetMouseLocation()
+            local Dx = Mouse.X - S.Position.X
+            local Dist = (Mouse - S.Position).Magnitude
+            if Dist < 46*Ctx.Scale then
+                S.Hold = {Until=Now+math.random(4,7), Dir=Dx >= 0 and 1 or -1, Flip=Now+1.3}
+                S.AI = {State="Hold"}
+                SetEmote("Cheer", 0.8)
+            elseif A.Timer <= 0 then
+                S.Mode = nil
+                S.AI = {State="Idle", Timer=2}
+            else
+                local Above = (S.Position.Y+Ctx.RY) - Mouse.Y
+                if math.abs(Dx) < 70*Ctx.Scale and Above > 40*Ctx.Scale and Above < 330*Ctx.Scale and Now >= (A.NextJump or 0) then
+                    Hop(math.sqrt(1800*(Above+60)), math.clamp(Dx*2.5,-300,300))
+                    A.NextJump = Now + 0.9
+                else
+                    WalkTo(Mouse.X, 1.8, D, Ctx)
+                end
+            end
+        elseif St == "Hold" then
+            if not InteractOK() or not S.Hold or Now >= S.Hold.Until then
+                S.Hold = nil
+                S.Mode = nil
+                Hop(420, S.WalkDir*140)
+                S.AI = {State="Idle", Timer=3}
+                return
+            end
+            local L, R = SupRange(Ctx)
+            if Now >= S.Hold.Flip or S.Position.X <= L+2 or S.Position.X >= R-2 then
+                S.Hold.Dir = -S.Hold.Dir
+                S.Hold.Flip = Now + 1.1 + math.random()*0.8
+            end
+            WalkTo(S.Position.X + S.Hold.Dir*200, 1.7, D, Ctx)
+        end
+    end
+    StartRevenge = function(Ctx, Now)
+        if not InteractOK() then return end
+        S.RevengeCD = Now + 120
+        S.Sleeping = false
+        S.AI = {State="Chase", Timer=6.5}
+        SetEmote("Cheer", 0.6)
+    end
+
+    -- ======================================================================
+    -- Per-frame driver
+    -- ======================================================================
+    local function BuildPlatforms(C)
+        local List, Seen = {}, {}
+        local Tab = Library.ActiveTab
+        if not Tab then return List end
+        local function Add(Box)
+            local Holder = Box and Box.BoxHolder
+            if not Holder or Seen[Holder] or not Holder.Parent or not Shown(Holder) then return end
+            Seen[Holder] = true
+            local R = Rect(Holder)
+            if R.R-R.L < 24 or R.T < C.T+14 or R.T > C.B-26 or R.R < C.L or R.L > C.R then return end
+            List[#List+1] = {L=math.max(R.L,C.L), R=math.min(R.R,C.R), Y=R.T, Gui=Holder}
+        end
+        for _, B in pairs(Tab.Groupboxes or {}) do Add(B) end
+        for _, B in pairs(Tab.Tabboxes or {}) do Add(B) end
+        return List
+    end
+    local function HideAll(Info)
+        Gesture = nil
+        Pet.Visible = false
+        S.Prev = nil
+        Release(nil, false)
+        Info.Visible = false
+        ClearZ()
+    end
     Library:GiveSignal(RunService.RenderStepped:Connect(function(FrameDt)
         if not Pet.Parent or Library.Unloaded then return end
-        if not Main.Visible or Library.Toggled == false or not S.Ready then
-            if not S.Initialized then S.StartupPoint,S.StartupMain,S.StartupStable=nil,nil,0 end
-            Gesture=nil; Pet.Visible=false; S.Prev=nil; Release(nil,false); return
-        end
+        local Now = os.clock()
+        local Info = Library.MascotInfo
+        local UIOpen = Main.Visible and Library.Toggled ~= false
+        if not S.Ready then Pet.Visible = false; Info.Visible = false; return end
         local D=math.clamp(FrameDt,1/360,0.12)
         local Scale=math.clamp(Library.DPIScale or 1,0.65,1.55)
         local Size=math.floor(102*Scale+0.5)
@@ -13559,10 +14298,19 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
         local M=Rect(Main)
         local H=Rect(Header)
         local N=Rect(Rail)
-        if C.R-C.L<10 or C.B-C.T<10 or RootSize.X<10 or RootSize.Y<10 then
+        if not UIOpen then
+            -- Closing the window takes the mascot with it only while he is inside or perched on it.
+            local InUI = (S.Perch ~= nil and not S.Perch.Screen) or S.Inside or InRect(S.Position, M, 0)
+            if InUI or not S.Initialized then
+                if not S.Initialized then S.StartupPoint,S.StartupMain,S.StartupStable=nil,nil,0 end
+                HideAll(Info)
+                return
+            end
+        elseif C.R-C.L<10 or C.B-C.T<10 or RootSize.X<10 or RootSize.Y<10 then
             if not S.Initialized then S.StartupPoint,S.StartupMain,S.StartupStable=nil,nil,0 end
             S.Prev=nil
             Pet.Visible=false
+            Info.Visible=false
             return
         end
         local Current={C=C,M=M,H=H,N=N}
@@ -13574,6 +14322,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
                 or Library.MascotWindowDragging or not point then
                 S.StartupPoint, S.StartupMain, S.StartupStable = nil, nil, 0
                 Pet.Visible=false
+                Info.Visible=false
                 return
             end
             local oldMain = S.StartupMain
@@ -13581,59 +14330,94 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
                 and math.abs(M.L-oldMain.L)+math.abs(M.T-oldMain.T)+math.abs(M.R-oldMain.R)+math.abs(M.B-oldMain.B)<1.5
             S.StartupPoint, S.StartupMain = point, M
             S.StartupStable = steady and (S.StartupStable or 0)+D or 0
-            if S.StartupStable < 0.14 or not sitOnOverview(RY) then Pet.Visible=false; return end
+            if S.StartupStable < 0.14 or not sitOnOverview(RY) then Pet.Visible=false; Info.Visible=false; return end
+            S.LastInteract = Now
         end
         S.Clock=S.Clock+D
+        if not UIOpen then S.Inside = false end
+        local Plats = UIOpen and BuildPlatforms(C) or {}
+        local Ctx = {UIOpen=UIOpen, Inside=UIOpen and S.Inside, Plats=Plats, C=C, M=M, N=N, H=H, Screen=Screen,
+            Space=(UIOpen and S.Inside) and C or Screen, RX=RX, RY=RY, Scale=Scale}
+        S.Ctx = Ctx
         if S.Ground and not S.Perch and not S.Grab and S.LastRadiusY then
             -- Keep contact with the floor as the body becomes flatter or taller.
             S.Position = S.Position + Vector2.new(0, S.LastRadiusY-RY)
         end
         S.LastRadiusY = RY
+        -- Follow the groupbox he stands on while the tab scrolls or resizes.
+        if S.Ground and S.SupGui and not S.Perch and not S.Grab then
+            for _, P in ipairs(Plats) do
+                if P.Gui == S.SupGui and math.abs(P.Y-(S.Position.Y+RY)) < 40 then
+                    S.Position = Vector2.new(S.Position.X, P.Y-RY)
+                end
+            end
+        end
         S.Ground=false
+        S.SupL, S.SupR, S.SupGui = nil, nil, nil
         if S.Perch and not S.Grab then
             local OldRail=S.Prev and S.Prev.N or N
             local Point, OldPoint
             if S.Perch.Overview then
                 Point=overviewSeatPoint()
-                if not Point then
-                    -- Resume from the header's new position when the Home dashboard is visible again.
-                    S.Prev=nil
-                    S.Perch.LastPoint=nil
-                    S.Perch.Velocity=Vector2.zero
-                    Gesture=nil
-                    Pet.Visible=false
-                    return
-                end
+                OldPoint=S.Perch.LastPoint or Point
+            elseif S.Perch.Fn then
+                Point=S.Perch.Fn()
                 OldPoint=S.Perch.LastPoint or Point
             else
                 local F=S.Perch.Fraction
                 Point=Vector2.new(N.L+(N.R-N.L)*F,N.T)
                 OldPoint=Vector2.new(OldRail.L+(OldRail.R-OldRail.L)*F,OldRail.T)
             end
-            S.Perch.LastPoint=Point
-            local Move=Point-OldPoint
-            local SurfaceV=Move/math.max(FrameDt,1/240)
-            if Gesture then Gesture.Delta=Vector2.zero end
-            local UserMove=Library.MascotWindowDragging == true and Gesture ~= nil and Move.Magnitude>1
-            local Jolt=(SurfaceV-S.Perch.Velocity).Magnitude
-            local Shake=UserMove and (Library.MascotLayoutPending or 0)==0 and (SurfaceV.Magnitude>650 or Jolt>420)
-            local lostRail = not S.Perch.Overview and (not Rail.Visible or N.R-N.L<10 or N.B-N.T<10)
-            if lostRail or Shake then
+            if not Point then
+                -- The seat disappeared (tab switch / scroll): he falls to the next surface below.
                 S.Perch=nil
-                S.Inside=InRect(S.Position,C,0)
-                S.Velocity=ClampV(SurfaceV*0.75+Vector2.new(0,-160),1200)
-                S.Spin=math.clamp(S.Velocity.X/90,-12,12)
-                Knock(S.Velocity,0.9)
+                S.Sleeping=false
+                S.Down=false
+                S.Prev=nil
+                S.Inside = UIOpen and InRect(S.Position, C, 30)
+                S.Velocity=Vector2.new(0,60)
+                Gesture=nil
+                S.AI={State="Idle",Timer=2}
             else
-                S.Perch.Velocity=SurfaceV
-                S.Position=Vector2.new(Point.X,Point.Y-RY)
-                S.Velocity=Vector2.zero
-                S.Ground=true
-                S.Spin=0
-                S.Angle=math.atan2(math.sin(S.Angle),math.cos(S.Angle))*math.exp(-13*D)
+                S.Perch.LastPoint=Point
+                local Move=Point-OldPoint
+                local SurfaceV=Move/math.max(FrameDt,1/240)
+                if Gesture then Gesture.Delta=Vector2.zero end
+                local UserMove=Library.MascotWindowDragging == true and Gesture ~= nil and Move.Magnitude>1
+                local Jolt=(SurfaceV-S.Perch.Velocity).Magnitude
+                local Shake=UserMove and (Library.MascotLayoutPending or 0)==0 and (SurfaceV.Magnitude>650 or Jolt>420)
+                local lostRail = not S.Perch.Overview and not S.Perch.Fn and (not Rail.Visible or N.R-N.L<10 or N.B-N.T<10)
+                if lostRail or Shake then
+                    S.Perch=nil
+                    S.Sleeping=false
+                    S.Inside=InRect(S.Position,C,0)
+                    S.Velocity=ClampV(SurfaceV*0.75+Vector2.new(0,-160),1200)
+                    S.Spin=math.clamp(S.Velocity.X/90,-12,12)
+                    Knock(S.Velocity,0.9)
+                else
+                    S.Perch.Velocity=SurfaceV
+                    S.Position=Vector2.new(Point.X,Point.Y-RY)
+                    S.Velocity=Vector2.zero
+                    S.Ground=true
+                    S.Spin=0
+                    if not S.Down then
+                        S.Angle=math.atan2(math.sin(S.Angle),math.cos(S.Angle))*math.exp(-13*D)
+                    end
+                    -- Long idle on a seat: lie down, later float Z's, eventually wake up by himself.
+                    if not S.Sleeping and not S.Down and Now-S.LastInteract > IDLE_TO_SLEEP then
+                        S.Sleeping, S.SleepStart = true, Now
+                        S.SleepWake = Now + 240 + math.random()*180
+                        S.Down = true
+                        S.DownSide = math.random() < 0.5 and -1 or 1
+                    elseif S.Sleeping and Now > S.SleepWake then
+                        S.Sleeping = false
+                        S.LastInteract = Now
+                    end
+                end
             end
         end
         if S.Grab then
+            S.LastInteract = Now
             if S.Grab.UserInputType==Enum.UserInputType.MouseButton1 then
                 trackPointer(nil)
                 if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then Release(nil,true) end
@@ -13661,14 +14445,42 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
                         Knock(ClampV(S.Throw*-0.65,1000),0.65)
                     end
                 end
-                if Header.Visible then DragContact(H,S.Prev and S.Prev.H or H) end
-                if Rail.Visible then DragContact(N,S.Prev and S.Prev.N or N) end
-                if InRect(Last,C,0) ~= InRect(S.Position,C,0) then
-                    Knock(ClampV(S.Throw*-0.45,900),0.55)
+                if UIOpen then
+                    if Header.Visible then DragContact(H,S.Prev and S.Prev.H or H) end
+                    if Rail.Visible then DragContact(N,S.Prev and S.Prev.N or N) end
+                    if InRect(Last,C,0) ~= InRect(S.Position,C,0) then
+                        Knock(ClampV(S.Throw*-0.45,900),0.55)
+                    end
                 end
             end
         end
         if not S.Grab and not S.Perch then
+            if S.Climb then
+                -- Scale the wall: gravity is off, he moves straight up the side of the window.
+                local Cl = S.Climb
+                local Target
+                for _, P in ipairs(Plats) do if P.Gui == Cl.Gui then Target = P end end
+                if not Target or not UIOpen or not S.Inside then
+                    S.Climb = nil
+                    S.ClimbMoving = false
+                else
+                    local WallX = Cl.Side == -1 and (C.L+RX*0.9) or (C.R-RX*0.9)
+                    S.Velocity = Vector2.zero
+                    S.Ground = true
+                    S.ClimbMoving = true
+                    S.Position = Vector2.new(WallX, S.Position.Y - 62*Scale*D)
+                    if S.Position.Y + RY <= Target.Y - 2 then
+                        local InX = math.clamp(WallX - Cl.Side*(RX+10), Target.L+RX*0.3, Target.R-RX*0.3)
+                        S.Position = Vector2.new(InX, Target.Y - RY)
+                        S.Velocity = Vector2.new(-Cl.Side*110, -140)
+                        S.Climb = nil
+                        S.ClimbMoving = false
+                        S.Ground = false
+                        S.SoftUntil = Now + 2.2
+                        S.AI = {State="Idle", Timer=1.5}
+                    end
+                end
+            else
             local Old=S.Prev or Current
             local Steps=math.max(1,math.ceil(D*120))
             local Step=D/Steps
@@ -13690,7 +14502,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
                 local Approaching=S.Velocity.Y-RailV>=0 and BeforeFeet<=PriorN.T+5 and AfterFeet>=NR.T
                 local WithinRail=S.Position.X>=NR.L-RX*0.35 and S.Position.X<=NR.R+RX*0.35
                 local RailTopHit=false
-                if Rail.Visible and Approaching and WithinRail and NR.R-NR.L>10 and NR.B-NR.T>10 then
+                if UIOpen and Rail.Visible and Approaching and WithinRail and NR.R-NR.L>10 and NR.B-NR.T>10 then
                     local BeforeV=S.Velocity
                     local VY,Hit=Reflect(BeforeV.Y,RailV,false,0.30)
                     S.Position=Vector2.new(S.Position.X,NR.T-RY)
@@ -13699,13 +14511,33 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
                     RailTopHit=true
                     if Hit==0 and math.abs(VY-RailV)<95 then
                         S.Ground=true
+                        S.SupL,S.SupR=NR.L,NR.R
                         local Carry=math.clamp((NR.L-PriorN.L)/Step,-1900,1900)
                         S.GroundVX=Carry
                         S.Velocity=Vector2.new(Carry+(S.Velocity.X-Carry)*math.exp(-9*Step),RailV)
                         if math.abs(BeforeV.X)<180 then RailSeat(NR,RX,RY,false) end
                     end
                 end
-                if not RailTopHit and S.Inside then
+                if not RailTopHit and UIOpen and S.Inside then
+                    -- Groupboxes of the open tab are one-way platforms.
+                    local Feet2 = S.Position.Y+RY
+                    for _, P in ipairs(Plats) do
+                        if S.Velocity.Y >= 0 and BeforeFeet <= P.Y+5 and Feet2 >= P.Y
+                            and S.Position.X >= P.L-RX*0.2 and S.Position.X <= P.R+RX*0.2 then
+                            local BeforeV=S.Velocity
+                            local VY,Hit=Reflect(BeforeV.Y,0,false,0.28)
+                            S.Position=Vector2.new(S.Position.X,P.Y-RY)
+                            S.Velocity=Vector2.new(BeforeV.X,VY)
+                            OnImpact(BeforeV,S.Velocity)
+                            if Hit==0 then
+                                S.Ground=true
+                                S.SupL,S.SupR,S.SupGui=P.L,P.R,P.Gui
+                                S.GroundVX=0
+                                S.Velocity=Vector2.new(S.Velocity.X*math.exp(-9*Step),0)
+                            end
+                            break
+                        end
+                    end
                     local Space = Interpolate(Old.C,C,B)
                     local PriorSpace = Interpolate(Old.C,C,A)
                     local function Overlaps(R)
@@ -13715,15 +14547,15 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
                     if Header.Visible and Overlaps(HR) then Solid(HR,Interpolate(Old.H,H,A),Step,RX,RY) end
                     if Rail.Visible and Overlaps(NR) then Solid(NR,Interpolate(Old.N,N,A),Step,RX,RY) end
                     Bounds(Space,PriorSpace,Step,RX,RY,0.37)
-                    if S.Ground and math.abs(NR.T-Space.B)<=20 and math.abs(S.Velocity.X)<140 then
+                    if S.Ground and math.abs(NR.T-Space.B)<=20 and math.abs(S.Velocity.X)<140 and not S.SupGui and S.Mode ~= "Walk" then
                         RailSeat(NR,RX,RY,false)
                     end
                 elseif not RailTopHit then
-                    if Rail.Visible then
+                    if UIOpen and Rail.Visible then
                         local Side=Solid(NR,PriorN,Step,RX,RY)
-                        if Side==3 and S.Ground and math.abs(S.Velocity.X)<180 then RailSeat(NR,RX,RY,false) end
+                        if Side==3 and S.Ground and math.abs(S.Velocity.X)<180 and S.Mode ~= "Walk" then RailSeat(NR,RX,RY,false) end
                     end
-                    if not S.Perch then
+                    if not S.Perch and UIOpen then
                         Solid(Interpolate(Old.M,M,B),Interpolate(Old.M,M,A),Step,RX,RY)
                         if Header.Visible then Solid(Interpolate(Old.H,H,B),Interpolate(Old.H,H,A),Step,RX,RY) end
                     end
@@ -13740,21 +14572,496 @@ local function CreateAvatarMascot(Main, Content, Header, Rail)
                     S.Angle=math.atan2(math.sin(S.Angle),math.cos(S.Angle))*math.exp(-11*Step)
                 end
             end
+            end
         end
-        if S.Perch and not S.Perch.Overview and (S.Position.X < Screen.L or S.Position.X > Screen.R or S.Position.Y < Screen.T) then
+        if S.Perch and S.Perch.Fraction and (S.Position.X < Screen.L or S.Position.X > Screen.R or S.Position.Y < Screen.T) then
             S.Perch=nil; S.Inside=false; S.Ground=false
             S.Position=Vector2.new(math.clamp(S.Position.X,Screen.L+RX,math.max(Screen.L+RX,Screen.R-RX)),math.max(Screen.T+RY,S.Position.Y))
         end
+
+        -- Falling: scream once on a long drop, stop when he lands.
+        if S.Ground or S.Perch or S.Climb or S.Grab then
+            if S.ScreamSnd then S.ScreamSnd:Stop(); S.ScreamSnd = nil end
+            S.FallY, S.Screamed = nil, false
+        else
+            if S.Velocity.Y > 120 then S.FallY = S.FallY or S.Position.Y else S.FallY = nil end
+            if S.FallY and not S.Screamed and S.Position.Y-S.FallY > 200 and S.Velocity.Y > 600 then
+                S.Screamed = true
+                S.ScreamSnd = PlayFrom(ScreamIds, 1)
+            end
+        end
+
+        -- Behaviour
+        if S.Initialized and not S.Grab and not S.Perch then
+            AIStep(D, Ctx, Now)
+        else
+            S.Mode, S.WalkPx = nil, 0
+        end
+        S.LastSupGui = S.SupGui
+
+        -- Banana
+        local Ba = S.Banana
+        if Ba then
+            if not Ba.Gui.Parent or Now-Ba.Born > 30 then
+                Ba.Gui:Destroy(); S.Banana = nil
+            else
+                local FeetY = Ba.FeetY
+                if Ba.SupGui and Ba.SupGui.Parent then FeetY = Rect(Ba.SupGui).T end
+                Ba.FeetY = FeetY
+                Ba.Gui.Position = UDim2.fromOffset(Ba.X-RootPos.X, FeetY-11-RootPos.Y)
+                if S.Ground and not S.Down and not S.Grab and math.abs(S.Position.X-Ba.X) < RX*0.7
+                    and math.abs((S.Position.Y+RY)-FeetY) < 16 then
+                    Slip(Ctx)
+                end
+            end
+        end
+
+        BallStep(D, Ctx, Scale)
+
+        -- Cursor grab: the mascot pins the real cursor to his hand while he runs around.
+        if S.Hold then
+            if not InteractOK() then
+                S.Hold = nil
+            else
+                local Hand = S.Position + Vector2.new(S.WalkDir*RX*0.85, -RY*0.12)
+                local Cur = UserInputService:GetMouseLocation()
+                local Dl = Hand - Cur
+                if Dl.Magnitude > 0.5 then
+                    pcall(mousemoverel, math.clamp(Dl.X,-400,400), math.clamp(Dl.Y,-400,400))
+                end
+            end
+        end
+
         S.Prev=Current
         Pet.Size=UDim2.fromOffset(math.round(Size/1.22),math.round(Size/1.22))
         Pose(D)
         if S.Perch then
-            local Point = S.Perch.Overview and S.Perch.LastPoint or
-                Vector2.new(N.L+(N.R-N.L)*S.Perch.Fraction,N.T)
-            S.Position = Point - SeatOffset(math.round(Size/1.22)*1.22, RY)
+            local Point = S.Perch.Overview and S.Perch.LastPoint or (S.Perch.Fn and S.Perch.LastPoint) or
+                Vector2.new(N.L+(N.R-N.L)*(S.Perch.Fraction or 0),N.T)
+            if S.Down then
+                S.Position = Point - Vector2.new(0, RY)
+            else
+                S.Position = Point - SeatOffset(math.round(Size/1.22)*1.22, RY)
+            end
         end
         Pet.Position=UDim2.fromOffset(S.Position.X-RootPos.X,S.Position.Y-RootPos.Y)
         Pet.Visible=true
+        UpdateZ(D, RootPos, Now)
+        Info.Visible = true
+        Info.X, Info.FeetY, Info.RX, Info.RY = S.Position.X, S.Position.Y+RY, RX, RY
+        Info.Ground = S.Ground
+        Info.Moving = S.Mode == "Walk"
+    end))
+
+    -- Public handle used by the settings tab.
+    Library.MascotApi = {
+        SetUser = SetUser,
+        SpawnBall = SpawnBall,
+        RemoveBall = RemoveBall,
+        BallNames = BallNames,
+    }
+end
+
+-- Seasonal window decorations: snow + snowman + Santa (Christmas), leaves + pumpkins (Halloween),
+-- a pilgrim hat (Thanksgiving) and fireworks (New Year). The mascot can sweep snow and leaves off the top edge.
+local function CreateSeasonalDecor(Main)
+    local Decor = Instance.new("Frame")
+    Decor.Name = "SeasonDecor"
+    Decor.BackgroundTransparency = 1
+    Decor.Size = UDim2.fromScale(1, 1)
+    Decor.ZIndex = 9
+    Decor.Active = false
+    Decor.Parent = ScreenGui
+
+    local State = Library.Seasonal
+    local Dirty = true
+    function Library:RefreshSeasonal() Dirty = true end
+
+    local function Today()
+        if typeof(getgenv) == "function" then
+            local Debug = getgenv().MascotSeasonDebugDate -- {month=12, day=25} for testing
+            if typeof(Debug) == "table" then return Debug.month or 1, Debug.day or 1 end
+        end
+        local T = os.date("*t")
+        return T.month, T.day
+    end
+    local function AutoEvent()
+        local Month, Day = Today()
+        if Month == 1 and Day == 1 then return "New Year" end
+        if Month == 10 then return "Halloween" end
+        if Month == 11 then return "Thanksgiving" end
+        if Month == 12 then return "Christmas" end
+        return nil
+    end
+    local function Resolve()
+        if not State.Enabled then return nil end
+        if State.Keep and State.Pick and State.Pick ~= "None" then return State.Pick end
+        return AutoEvent()
+    end
+
+    local function Fr(Parent, W, H, Color, Radius)
+        local F = Instance.new("Frame")
+        F.BorderSizePixel = 0
+        F.BackgroundColor3 = Color
+        F.Size = UDim2.fromOffset(W, H)
+        if Radius then
+            local C = Instance.new("UICorner")
+            C.CornerRadius = Radius == "full" and UDim.new(1, 0) or UDim.new(0, Radius)
+            C.Parent = F
+        end
+        F.Parent = Parent
+        return F
+    end
+    local function Pos(Gui, X, Y, Root)
+        Gui.Position = UDim2.fromOffset(X-Root.X, Y-Root.Y)
+    end
+
+    -- Falling particles that pile up along the window's top edge (shared by snow and leaves).
+    local function MakeFall(Box, Count, Make)
+        local Pool = {}
+        for I = 1, Count do
+            local Gui = Make(I)
+            Pool[I] = {Gui=Gui, X=0, Y=-9999, VX=0, VY=0, Thrown=false, Rot=0, Spin=math.random(-90,90)}
+        end
+        return Pool
+    end
+
+    local function Snow(G, Santa)
+        local Box = Instance.new("Folder"); Box.Parent = Decor
+        local CW, Cols = 12, {}
+        local Obj = {}
+        local HMAX = 10
+        local Flakes = MakeFall(Box, 42, function()
+            local F = Fr(Box, 4, 4, Color3.fromRGB(255,255,255), "full")
+            F.AnchorPoint = Vector2.new(0.5, 0.5)
+            return F
+        end)
+        local function Respawn(Fl, Top, L, R, Initial)
+            Fl.X = L + math.random()*(R-L)
+            Fl.Y = Top - 20 - math.random()*(Initial and 200 or 40)
+            Fl.VX, Fl.VY, Fl.Thrown = 0, 28+math.random()*26, false
+            local S = 3+math.random()*3
+            Fl.Gui.Size = UDim2.fromOffset(S, S)
+        end
+        local Man = Instance.new("Frame")
+        Man.BackgroundTransparency = 1
+        Man.Size = UDim2.fromOffset(44, 64)
+        Man.AnchorPoint = Vector2.new(0.5, 1)
+        Man.Parent = Decor
+        local ManScale = Instance.new("UIScale"); ManScale.Parent = Man
+        do
+            local White, Black = Color3.fromRGB(248,250,255), Color3.fromRGB(25,25,30)
+            local Base = Fr(Man, 34, 34, White, "full"); Base.Position = UDim2.fromOffset(5, 30)
+            local Mid = Fr(Man, 26, 26, White, "full"); Mid.Position = UDim2.fromOffset(9, 14)
+            local Head = Fr(Man, 20, 20, White, "full"); Head.Position = UDim2.fromOffset(12, 0)
+            local Hat = Fr(Man, 14, 9, Black, 2); Hat.Position = UDim2.fromOffset(15, -8)
+            local Brim = Fr(Man, 22, 3, Black, 1); Brim.Position = UDim2.fromOffset(11, -1)
+            local E1 = Fr(Man, 3, 3, Black, "full"); E1.Position = UDim2.fromOffset(16, 7)
+            local E2 = Fr(Man, 3, 3, Black, "full"); E2.Position = UDim2.fromOffset(23, 7)
+            local Nose = Fr(Man, 9, 3, Color3.fromRGB(255,140,30), 1); Nose.Position = UDim2.fromOffset(20, 11)
+            for I = 0, 2 do local B = Fr(Man, 3, 3, Black, "full"); B.Position = UDim2.fromOffset(21, 20+I*7) end
+            local A1 = Fr(Man, 14, 2, Color3.fromRGB(110,70,40), 1); A1.Position = UDim2.fromOffset(-3, 22); A1.Rotation = -25
+            local A2 = Fr(Man, 14, 2, Color3.fromRGB(110,70,40), 1); A2.Position = UDim2.fromOffset(33, 22); A2.Rotation = 25
+        end
+        local ManFall, ManFallen = 0, false
+        Library.SnowmanRestore = function() ManFallen, ManFall = false, 0 end
+
+        -- Santa and his sleigh only fly on the real 25th of December.
+        local Sleigh = Instance.new("TextLabel")
+        Sleigh.BackgroundTransparency = 1
+        Sleigh.Text = "🦌🦌🛷"
+        Sleigh.TextSize = 46
+        Sleigh.Size = UDim2.fromOffset(190, 56)
+        Sleigh.AnchorPoint = Vector2.new(0.5, 1)
+        Sleigh.Visible = false
+        Sleigh.Parent = Decor
+        local Flight
+        local NextSanta = os.clock() + 20 + math.random()*100
+
+        function Obj.Update(D, G)
+            local Top, Sc = G.T, G.Scale
+            local N = math.max(1, math.floor((G.R-G.L)/CW))
+            while #Cols < N do
+                local Gui = Fr(Box, CW+2, 1, Color3.fromRGB(246,250,255), 3)
+                Cols[#Cols+1] = {h=2+math.random()*5, Gui=Gui}
+            end
+            while #Cols > N do Cols[#Cols].Gui:Destroy(); Cols[#Cols] = nil end
+            local Info = G.Info
+            local Standing = Info and Info.Visible and Info.Ground and math.abs(Info.FeetY-Top) < 12
+            local function Clear(CX, Reach, Rate)
+                for I, Col in ipairs(Cols) do
+                    local X = G.L + (I-0.5)*CW
+                    if math.abs(X-CX) < Reach and Col.h > 0.4 then
+                        Col.h = math.max(0, Col.h - Rate*D)
+                        if math.random() < 0.08 then
+                            for _, Fl in ipairs(Flakes) do
+                                if Fl.Y < Top-300 or Fl.Y == -9999 then
+                                    Fl.X, Fl.Y, Fl.Thrown = X, Top-Col.h-2, true
+                                    Fl.VX, Fl.VY = (math.random()-0.5)*140, -(60+math.random()*90)
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if Standing then Clear(Info.X, Info.RX*0.9, 55) end
+            for I, Col in ipairs(Cols) do
+                Col.h = math.min(HMAX*Sc, Col.h + 1.0*D*Sc)
+                local X = G.L + (I-1)*CW
+                Col.Gui.Size = UDim2.fromOffset(CW+2, math.max(0.1, Col.h))
+                Pos(Col.Gui, X, Top-Col.h+1, G.Root)
+                Col.Gui.Visible = Col.h > 0.3
+            end
+            for _, Fl in ipairs(Flakes) do
+                if Fl.Y == -9999 then Respawn(Fl, Top, G.L, G.R, true) end
+                Fl.Y = Fl.Y + Fl.VY*D
+                Fl.X = Fl.X + (Fl.VX + math.sin(Fl.Y*0.05+Fl.Spin)*12)*D
+                if Fl.Thrown then Fl.VY = Fl.VY + 260*D end
+                local Idx = math.floor((Fl.X-G.L)/CW)+1
+                local Col = Cols[Idx]
+                if Col and Fl.VY > 0 and Fl.Y >= Top-Col.h then
+                    Col.h = math.min(HMAX*Sc, Col.h+0.5)
+                    Respawn(Fl, Top, G.L, G.R, false)
+                elseif Fl.Y > Top+260 or Fl.X < G.L-60 or Fl.X > G.R+60 then
+                    Respawn(Fl, Top, G.L, G.R, false)
+                end
+                Pos(Fl.Gui, Fl.X, Fl.Y, G.Root)
+            end
+            -- Snowman in the top-left corner; walking into him knocks him off until the window is reopened.
+            ManScale.Scale = Sc
+            local MX = G.L + 46*Sc
+            if not ManFallen and Standing and Info.Moving and math.abs(Info.X-MX) < Info.RX+12*Sc then
+                ManFallen, ManFall = true, 0
+            end
+            if ManFallen then ManFall = ManFall + D end
+            Man.Visible = not (ManFallen and ManFall > 1.1)
+            Man.Rotation = ManFallen and math.min(100, ManFall*160) or 0
+            Man.Position = UDim2.fromOffset(MX-G.Root.X + (ManFallen and ManFall*60 or 0), Top+2-G.Root.Y + (ManFallen and 300*ManFall*ManFall or 0))
+            -- Santa
+            if Santa then
+                local Now = G.Now
+                if not Flight and Now >= NextSanta then
+                    local Dir = math.random() < 0.5 and 1 or -1
+                    Flight = {Dir=Dir, X=Dir == 1 and G.Screen.L-140 or G.Screen.R+140, T=0}
+                    NextSanta = Now + 300 + math.random()*120
+                end
+                if Flight then
+                    Flight.T = Flight.T + D
+                    Flight.X = Flight.X + Flight.Dir*((G.Screen.R-G.Screen.L)+280)/6*D
+                    Sleigh.Visible = true
+                    Sleigh.Text = Flight.Dir == 1 and "🦌🦌🛷" or "🛷🦌🦌"
+                    Sleigh.TextSize = math.floor(46*Sc)
+                    Pos(Sleigh, Flight.X, Top-40*Sc+math.sin(Flight.T*3)*6, G.Root)
+                    Clear(Flight.X, 110*Sc, 140)
+                    if (Flight.Dir == 1 and Flight.X > G.Screen.R+160) or (Flight.Dir == -1 and Flight.X < G.Screen.L-160) then
+                        Flight = nil
+                        Sleigh.Visible = false
+                    end
+                end
+            end
+        end
+        function Obj.Destroy() Box:Destroy(); Man:Destroy(); Sleigh:Destroy() end
+        return Obj
+    end
+
+    local function Halloween(G)
+        local Box = Instance.new("Folder"); Box.Parent = Decor
+        local Obj, Piles = {}, {}
+        local Palette = {Color3.fromRGB(230,110,30), Color3.fromRGB(190,75,25), Color3.fromRGB(220,170,40), Color3.fromRGB(140,70,30)}
+        local Leaves = MakeFall(Box, 16, function(I)
+            local F = Fr(Box, 8, 5, Palette[I%#Palette+1], 2)
+            F.AnchorPoint = Vector2.new(0.5, 0.5)
+            return F
+        end)
+        local Decos = {}
+        local Spots = {0.1, 0.34, 0.62, 0.9}
+        local Scale = Instance.new("UIScale")
+        for I, Fr0 in ipairs(Spots) do
+            local Holder = Instance.new("Frame")
+            Holder.BackgroundTransparency = 1
+            Holder.Size = UDim2.fromOffset(30, 28)
+            Holder.AnchorPoint = Vector2.new(0.5, 1)
+            Holder.Parent = Box
+            local Sc = Instance.new("UIScale"); Sc.Parent = Holder
+            if I % 2 == 0 then
+                local L = Instance.new("TextLabel")
+                L.BackgroundTransparency = 1; L.Text = "🎃"; L.TextSize = 26; L.Size = UDim2.fromOffset(30, 28); L.Parent = Holder
+            else
+                local Body = Fr(Holder, 26, 20, Color3.fromRGB(235,120,25), 9); Body.Position = UDim2.fromOffset(2, 8)
+                local Rib = Fr(Holder, 3, 18, Color3.fromRGB(190,85,15), 2); Rib.Position = UDim2.fromOffset(13, 9)
+                local Stem = Fr(Holder, 4, 7, Color3.fromRGB(70,110,40), 1); Stem.Position = UDim2.fromOffset(13, 2)
+            end
+            Decos[I] = {Holder=Holder, Scale=Sc, Frac=Fr0 + (math.random()-0.5)*0.05}
+        end
+        local function Respawn(Lf, Top, L, R, Initial)
+            Lf.X = L + math.random()*(R-L)
+            Lf.Y = Top - 20 - math.random()*(Initial and 220 or 50)
+            Lf.VX, Lf.VY, Lf.Thrown = (math.random()-0.5)*30, 26+math.random()*24, false
+        end
+        function Obj.Update(D, G)
+            local Top, Sc = G.T, G.Scale
+            local Info = G.Info
+            local Standing = Info and Info.Visible and Info.Ground and math.abs(Info.FeetY-Top) < 12
+            for _, Dc in ipairs(Decos) do
+                Dc.Scale.Scale = Sc
+                Pos(Dc.Holder, G.L+(G.R-G.L)*Dc.Frac, Top+1, G.Root)
+            end
+            for _, Lf in ipairs(Leaves) do
+                if Lf.Y == -9999 then Respawn(Lf, Top, G.L, G.R, true) end
+                Lf.Y = Lf.Y + Lf.VY*D
+                Lf.X = Lf.X + (Lf.VX + math.sin(Lf.Y*0.06+Lf.Spin)*26)*D
+                if Lf.Thrown then Lf.VY = Lf.VY + 220*D end
+                Lf.Rot = Lf.Rot + Lf.Spin*D
+                if Lf.VY > 0 and Lf.Y >= Top-2 and Lf.X > G.L and Lf.X < G.R then
+                    local Best, BD
+                    for _, P in ipairs(Piles) do
+                        local Dd = math.abs(P.X-Lf.X)
+                        if Dd < 38 and (not BD or Dd < BD) then Best, BD = P, Dd end
+                    end
+                    if Best then
+                        Best.N = Best.N + 0.12
+                    elseif #Piles < 7 then
+                        local Gui = Fr(Box, 20, 6, Palette[math.random(#Palette)], "full")
+                        Piles[#Piles+1] = {X=Lf.X, N=0.5, Gui=Gui}
+                    else
+                        Piles[math.random(#Piles)].N = Piles[math.random(#Piles)].N + 0.12
+                    end
+                    Respawn(Lf, Top, G.L, G.R, false)
+                elseif Lf.Y > Top+260 or Lf.X < G.L-60 or Lf.X > G.R+60 then
+                    Respawn(Lf, Top, G.L, G.R, false)
+                end
+                Lf.Gui.Rotation = Lf.Rot
+                Pos(Lf.Gui, Lf.X, Lf.Y, G.Root)
+            end
+            for I = #Piles, 1, -1 do
+                local P = Piles[I]
+                if Standing and math.abs(Info.X-P.X) < Info.RX then
+                    P.N = P.N - 6*D
+                    if math.random() < 0.1 then
+                        for _, Lf in ipairs(Leaves) do
+                            if Lf.Y < Top-300 or Lf.Y == -9999 then
+                                Lf.X, Lf.Y, Lf.Thrown = P.X, Top-6, true
+                                Lf.VX, Lf.VY = (math.random()-0.5)*160, -(60+math.random()*80)
+                                break
+                            end
+                        end
+                    end
+                end
+                if P.N <= 0 then
+                    P.Gui:Destroy(); table.remove(Piles, I)
+                else
+                    local W, H = 28, 8
+                    if P.N >= 6 then W, H = 66, 22 elseif P.N >= 2.5 then W, H = 46, 14 end
+                    P.Gui.Size = UDim2.fromOffset(W*Sc, H*Sc)
+                    Pos(P.Gui, P.X-W*Sc/2, Top-H*Sc+2, G.Root)
+                end
+            end
+        end
+        function Obj.Destroy() Box:Destroy() end
+        return Obj
+    end
+
+    local function Thanksgiving()
+        local Hat = Instance.new("Frame")
+        Hat.BackgroundTransparency = 1
+        Hat.Size = UDim2.fromOffset(60, 52)
+        Hat.AnchorPoint = Vector2.new(0.5, 1)
+        Hat.Rotation = 9
+        Hat.Parent = Decor
+        local Scale = Instance.new("UIScale"); Scale.Parent = Hat
+        local Black = Color3.fromRGB(22,22,26)
+        local Crown = Fr(Hat, 32, 36, Black, 4); Crown.Position = UDim2.fromOffset(14, 0)
+        local Band = Fr(Hat, 32, 6, Color3.fromRGB(240,240,235), 0); Band.Position = UDim2.fromOffset(14, 28)
+        local Buckle = Fr(Hat, 9, 9, Color3.fromRGB(230,190,50), 1); Buckle.Position = UDim2.fromOffset(25, 27)
+        local Hole = Fr(Hat, 5, 3, Black, 0); Hole.Position = UDim2.fromOffset(27, 30)
+        local Brim = Fr(Hat, 58, 8, Black, 3); Brim.Position = UDim2.fromOffset(1, 36)
+        local Obj = {}
+        function Obj.Update(D, G)
+            Scale.Scale = G.Scale
+            Pos(Hat, G.R-24*G.Scale, G.T+8*G.Scale, G.Root)
+        end
+        function Obj.Destroy() Hat:Destroy() end
+        return Obj
+    end
+
+    local function NewYear()
+        local Box = Instance.new("Folder"); Box.Parent = Decor
+        local Obj, Parts, Next = {}, {}, 0
+        for I = 1, 90 do
+            local F = Fr(Box, 4, 4, Color3.new(1,1,1), "full")
+            F.AnchorPoint = Vector2.new(0.5, 0.5); F.Visible = false
+            Parts[I] = {Gui=F, Life=0}
+        end
+        local Colors = {Color3.fromRGB(255,80,80), Color3.fromRGB(255,210,70), Color3.fromRGB(90,200,255), Color3.fromRGB(150,255,120), Color3.fromRGB(230,120,255)}
+        local function Burst(X, Y)
+            local Color, Used = Colors[math.random(#Colors)], 0
+            for _, P in ipairs(Parts) do
+                if P.Life <= 0 and Used < 24 then
+                    Used = Used + 1
+                    local A = (Used/24)*math.pi*2 + math.random()*0.2
+                    local S = 130 + math.random()*90
+                    P.X, P.Y, P.VX, P.VY, P.Life, P.Max = X, Y, math.cos(A)*S, math.sin(A)*S, 1.3, 1.3
+                    P.Gui.BackgroundColor3 = Color
+                    P.Gui.Visible = true
+                end
+            end
+        end
+        function Obj.Update(D, G)
+            Next = Next - D
+            if Next <= 0 then
+                Next = 0.7 + math.random()*1.5
+                Burst(G.L-100+math.random()*(G.R-G.L+200), G.T-60-math.random()*220*G.Scale)
+            end
+            for _, P in ipairs(Parts) do
+                if P.Life > 0 then
+                    P.Life = P.Life - D
+                    P.VY = P.VY + 120*D
+                    P.X, P.Y = P.X+P.VX*D, P.Y+P.VY*D
+                    P.VX = P.VX*math.exp(-1.4*D)
+                    P.Gui.BackgroundTransparency = 1 - math.clamp(P.Life/P.Max, 0, 1)
+                    Pos(P.Gui, P.X, P.Y, G.Root)
+                    if P.Life <= 0 then P.Gui.Visible = false end
+                end
+            end
+        end
+        function Obj.Destroy() Box:Destroy() end
+        return Obj
+    end
+
+    local Current, CurrentName
+    local LastCheck = 0
+    Library:GiveSignal(Main:GetPropertyChangedSignal("Visible"):Connect(function()
+        if Main.Visible and Library.SnowmanRestore then Library.SnowmanRestore() end
+    end))
+    Library:GiveSignal(RunService.RenderStepped:Connect(function(Dt)
+        if Library.Unloaded then return end
+        local Open = Main.Visible and Library.Toggled ~= false
+        Decor.Visible = Open
+        local Now = os.clock()
+        if Dirty or Now-LastCheck > 5 then
+            Dirty, LastCheck = false, Now
+            local Want = Resolve()
+            local Month, Day = Today()
+            local Key = tostring(Want) .. ((Want == "Christmas" and Month == 12 and Day == 25) and "-santa" or "")
+            if Key ~= CurrentName then
+                if Current then Current.Destroy() end
+                Current, CurrentName = nil, Key
+                Library.SnowmanRestore = nil
+                if Want == "Christmas" then Current = Snow(nil, Month == 12 and Day == 25)
+                elseif Want == "Halloween" then Current = Halloween()
+                elseif Want == "Thanksgiving" then Current = Thanksgiving()
+                elseif Want == "New Year" then Current = NewYear() end
+            end
+        end
+        if not Current or not Open then return end
+        local P, A = Main.AbsolutePosition, Main.AbsoluteSize
+        local Root = ScreenGui.AbsolutePosition
+        local RS = ScreenGui.AbsoluteSize
+        Current.Update(math.min(Dt, 0.1), {
+            L=P.X, T=P.Y, R=P.X+A.X, B=P.Y+A.Y, Root=Root, Scale=math.clamp(Library.DPIScale or 1, 0.65, 1.55),
+            Info=Library.MascotInfo, Now=Now, Screen={L=Root.X, T=Root.Y, R=Root.X+RS.X, B=Root.Y+RS.Y},
+        })
     end))
 end
 
@@ -13765,7 +15072,9 @@ function Library:CreateWindow(WindowInfo)
     Library.MascotOverviewHeader = nil
     Library.MascotWindowDragging = false
     Library.MascotWatchWindowGesture = nil
+    Library.MascotApi = nil
     WindowInfo = Library:Validate(WindowInfo, Templates.Window)
+    Library.Seasonal = {Enabled = WindowInfo.Seasonal ~= false, Keep = false, Pick = "Christmas"}
     local ViewportSize: Vector2 = workspace.CurrentCamera.ViewportSize
     if RunService:IsStudio() and ViewportSize.X <= 5 and ViewportSize.Y <= 5 then
         repeat
@@ -17949,8 +19258,26 @@ function Library:CreateWindow(WindowInfo)
         TitleHolder = TitleHolder,
     })
 
+    if WindowInfo.Seasonal ~= false then
+        CreateSeasonalDecor(MainFrame)
+    end
+
     if WindowInfo.Mascot then
-        CreateAvatarMascot(MainFrame, Container, TopBar, Tabs)
+        -- Option names are matched case-insensitively (MascotScream / Mascotscream ...).
+        local function Opt(Name)
+            local Want = Name:lower()
+            for Key, Value in pairs(WindowInfo) do
+                if typeof(Key) == "string" and Key:lower() == Want and Value ~= "" and Value ~= nil then
+                    return Value
+                end
+            end
+            return nil
+        end
+        local Interact = Opt("MascotInteract")
+        Library.MascotInteract = (Interact == true or Interact == "true")
+        CreateAvatarMascot(MainFrame, Container, TopBar, Tabs, {
+            Scream = Opt("MascotScream"), Hit = Opt("MascotHit"), Slip = Opt("MascotSlipSound"),
+        })
         task.spawn(function()
             repeat task.wait(0.1) until MainFrame.Visible or Library.Unloaded
             task.wait(0.75)
