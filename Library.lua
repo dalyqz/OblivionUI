@@ -4826,48 +4826,76 @@ do
         return Library:GetChosenSound(Library.NotifySound), Library.Fx.Volume
     end
 
-    function Library:AddNotificationSoundControl(Groupbox)
-        local function Values()
-            local List = { "Default", "None", "Click", "Switch", "Ping", "Custom" }
-            for _, Path in Library:ListAudio() do
-                table.insert(List, Path)
+    local SoundDropdowns, SyncingSound = {}, false
+
+    function Library:GetNotificationSounds()
+        local List = { "Default", "None", "Click", "Switch", "Ping", "Custom" }
+        for _, Path in Library:ListAudio() do
+            table.insert(List, Path)
+        end
+        return List
+    end
+
+    --// Changes the sound of every notification and keeps all dropdowns on the same value
+    function Library:SetNotificationSound(Value, Preview)
+        if SyncingSound then return end
+        Value = Value or "Default"
+        Library.NotifySound = Value
+
+        SyncingSound = true
+        for _, Dropdown in SoundDropdowns do
+            if Dropdown.Value ~= Value then
+                if not table.find(Dropdown.Values, Value) then Dropdown:SetValues(Library:GetNotificationSounds()) end
+                Dropdown:SetValue(Value)
             end
-            return List
         end
+        SyncingSound = false
 
-        local function FileName(Value)
-            return (tostring(Value):match("([^/]+)$"))
-        end
-
-        local function Preview()
+        if Preview then
             task.spawn(function()
-                Library:PlaySoundId(Library:GetChosenSound(Library.NotifySound))
+                Library:PlaySoundId(Library:GetChosenSound(Value))
             end)
         end
+    end
 
-        Groupbox:AddDivider()
-        local List = Groupbox:AddDropdown("NotifySound", {
-            Text = "Notification sound",
-            Values = Values(),
+    --// Idx only needs to be set when the dropdown is added more than once
+    function Library:AddNotificationSoundDropdown(Groupbox, Idx, Text)
+        local function FileName(Value)
+            return (tostring(Value):match("([^/\\]+)$"))
+        end
+
+        local Dropdown = Groupbox:AddDropdown(Idx or "NotifySound", {
+            Text = Text or "Notification sound",
+            Values = Library:GetNotificationSounds(),
             Default = Library.NotifySound,
             FormatDisplayValue = FileName,
             FormatListValue = FileName,
             Callback = function(Value)
-                Library.NotifySound = Value or "Default"
-                Preview()
+                --// Loading a config changes the value too, only a real change is worth a preview
+                if Value ~= Library.NotifySound then Library:SetNotificationSound(Value, true) end
             end,
         })
+        table.insert(SoundDropdowns, Dropdown)
+        return Dropdown
+    end
+
+    function Library:AddNotificationSoundControl(Groupbox)
+        Groupbox:AddDivider()
+        Library:AddNotificationSoundDropdown(Groupbox)
         Groupbox:AddInput("NotifySoundCustom", {
             Text = "Custom sound (link, file or id)",
             Finished = true,
             ClearTextOnFocus = false,
             Callback = function(Value)
+                if Value == Library.NotifySoundCustom then return end
                 Library.NotifySoundCustom = Value
-                if Library.NotifySound == "Custom" then Preview() end
+                if Library.NotifySound == "Custom" then Library:SetNotificationSound("Custom", true) end
             end,
         })
         Groupbox:AddButton("Refresh sounds", function()
-            List:SetValues(Values())
+            for _, Dropdown in SoundDropdowns do
+                Dropdown:SetValues(Library:GetNotificationSounds())
+            end
         end)
     end
 end
@@ -4978,9 +5006,12 @@ do
 
             local Scale = Library.DPIScale
             local Start = (Button.AbsolutePosition - Clip.AbsolutePosition) / Scale
+            local Offset = Library.FxTabOffsets[Button] or 0
+            local Across = Tabs:FindFirstChildOfClass("UIListLayout").FillDirection == Enum.FillDirection.Horizontal
+            Start += Across and Vector2.new(Offset, 0) or Vector2.new(0, Offset)
             local Finish = Start + Button.AbsoluteSize / Scale
 
-            if not Left or LastParent ~= Clip.Parent or not Library.Fx.TabAnimation or not Pill.Visible then
+            if not Left or LastParent ~= Clip.Parent or not Library.Fx.TabAnimation or not Pill.Visible or Offset ~= 0 then
                 Left, Top, Right, Bottom, LastParent = Start.X, Start.Y, Finish.X, Finish.Y, Clip.Parent
             else
                 --// The leading edge moves faster than the trailing one
@@ -5012,6 +5043,7 @@ do
 
     function Library:SetupExtras(Parts)
         Library.FxParts = Parts
+        Library.FxTabOffsets = setmetatable({}, { __mode = "k" })
 
         local Window, MainFrame, Tabs, Container = Parts.Window, Parts.MainFrame, Parts.Tabs, Parts.Container
         local Layout = Tabs:FindFirstChildOfClass("UIListLayout")
@@ -5084,6 +5116,73 @@ do
             return List
         end
 
+        --// Text size, side padding and label offset, tried from roomy to tight until every tab fits
+        local TabFits = {
+            { Text = 16, Pad = 12, Gap = 30 },
+            { Text = 15, Pad = 9, Gap = 29 },
+            { Text = 14, Pad = 7, Gap = 28 },
+            { Text = 13, Pad = 5, Gap = 27 },
+            { Text = 12, Pad = 4, Gap = 26 },
+        }
+        local TextCache, QueueArrange = {}, nil
+        local function TextWidth(Label, Size)
+            local Font = Label.FontFace
+            local Key = Label.Text .. "|" .. Size .. "|" .. tostring(Font)
+            if not TextCache[Key] then
+                TextCache[Key] = math.ceil(#Label.Text * Size * 0.62)
+                --// The exact width arrives asynchronously, then the bar is laid out again
+                task.spawn(function()
+                    local Success, Width = pcall(Library.GetTextBounds, Library, Label.Text, Font, Size)
+                    if Success and Width ~= TextCache[Key] then
+                        TextCache[Key] = Width
+                        QueueArrange()
+                    end
+                end)
+            end
+            return TextCache[Key]
+        end
+        local function FitTabs(List, Available)
+            local Widths, Fit, Total = {}, nil, 0
+            for _, Try in TabFits do
+                Fit, Total = Try, 0
+                for Index, Button in List do
+                    local Label = LabelOf(Button)
+                    Widths[Index] = Try.Pad * 2 + Try.Gap + (Label and TextWidth(Label, Try.Text) or 0) + 2
+                    Total += Widths[Index]
+                end
+                if Total <= Available then break end
+            end
+            if #List == 0 then return Widths, Fit end
+
+            if Total <= Available then
+                local Extra = (Available - Total) // #List
+                for Index in Widths do Widths[Index] += Extra end
+            else
+                --// Still too long: only the longest names give up room, down to an icon each
+                local Low, High = 30, Available
+                for _ = 1, 16 do
+                    local Cap, Sum = (Low + High) / 2, 0
+                    for _, Width in Widths do Sum += math.min(Width, Cap) end
+                    if Sum > Available then High = Cap else Low = Cap end
+                end
+                for Index, Width in Widths do Widths[Index] = math.floor(math.min(Width, Low)) end
+            end
+            return Widths, Fit
+        end
+
+        --// While tabs are dragged their content is offset from the slot the layout gives them
+        local Slots, Offsets = {}, Library.FxTabOffsets
+        local function PlaceTab(Button)
+            local Holder = HolderOf(Button)
+            if not Holder then return end
+            local Offset = math.round(Offsets[Button] or 0)
+            if Layout.FillDirection == Enum.FillDirection.Horizontal then
+                Holder.AnchorPoint, Holder.Position = Vector2.new(0.5, 0.5), UDim2.new(0.5, Offset, 0.5, 0)
+            else
+                Holder.AnchorPoint, Holder.Position = Vector2.new(0.5, 0.5), UDim2.new(0.5, 0, 0.5, Offset)
+            end
+        end
+
         local function Arrange()
             local Mode = Library.Fx.TabMode
             local Top, Floating = Mode == "Top", Mode == "Floating"
@@ -5124,26 +5223,64 @@ do
             BarLine.Visible = Top
             BarLine.Position, BarLine.Size = UDim2.fromOffset(0, 93), UDim2.new(1, 0, 0, 1)
 
-            local List = Buttons()
+            local List = {}
+            for _, Button in Buttons() do
+                if Button.Visible then table.insert(List, Button) end
+            end
+            local Compact = Window:IsSidebarCompacted()
             local Available = Floating and Float.Size.X.Offset - 46 or MainFrame.AbsoluteSize.X / Library.DPIScale - 30
             local Height = Floating and Float.Size.Y.Offset or 44
-            local TabWidth = (Window:IsSidebarCompacted() and Row) and 52 or math.max(90, math.floor(Available / math.max(#List, 1)))
-            Layout.HorizontalAlignment = (Row and TabWidth * #List <= Available) and Enum.HorizontalAlignment.Center or Enum.HorizontalAlignment.Left
-
-            local Compact = Window:IsSidebarCompacted()
-            for _, Button in List do
-                Button.Size = Row and UDim2.fromOffset(TabWidth, Height) or UDim2.new(1, 0, 0, 40)
-
-                local Label, Holder = LabelOf(Button), HolderOf(Button)
-                if Label and not Compact then Label.Visible = true end
-
-                if Label and Holder then
-                    local Fitted = Compact and TabWidth or math.min(TabWidth, Label.TextBounds.X / Library.DPIScale + 56)
-                    Holder.AnchorPoint = Vector2.new(0.5, 0.5)
-                    Holder.Position = UDim2.fromScale(0.5, 0.5)
-                    Holder.Size = Row and UDim2.new(0, Fitted, 0, math.min(Height, 44)) or UDim2.fromScale(1, 1)
+            local Widths, Fit = {}, TabFits[1]
+            local Total = 0
+            if Row then
+                if Compact then
+                    for Index in List do Widths[Index] = 52 end
+                    Total = 52 * #List
+                else
+                    Widths, Fit = FitTabs(List, math.floor(Available))
+                    for _, Width in Widths do Total += Width end
                 end
             end
+            Layout.HorizontalAlignment = (Row and Total <= Available) and Enum.HorizontalAlignment.Center or Enum.HorizontalAlignment.Left
+            if Row and Total <= Available then Tabs.CanvasPosition = Vector2.zero end
+
+            table.clear(Slots)
+            for Index, Button in List do
+                local Width = Widths[Index] or 0
+                Button.Size = Row and UDim2.fromOffset(Width, Height) or UDim2.new(1, 0, 0, 40)
+                Slots[Button] = Row and Width or 40
+
+                local Label, Holder = LabelOf(Button), HolderOf(Button)
+                if Label and Holder then
+                    local Small = Row and not Compact
+                    local Padding = Holder:FindFirstChildOfClass("UIPadding")
+                    local Pad = if Compact then 6 elseif Small then Fit.Pad else 12
+                    local Text = Small and TextWidth(Label, Fit.Text) or 0
+                    local Room = Small and Width - Fit.Pad * 2 - Fit.Gap or 0
+                    local ShowText = not Compact and (not Small or Room >= math.min(Text, 20))
+
+                    Label.Visible = ShowText
+                    Label.TextSize = Small and Fit.Text or 16
+                    Label.TextTruncate = (Small and Room < Text) and Enum.TextTruncate.AtEnd or Enum.TextTruncate.None
+                    Label.Position = UDim2.fromOffset(Small and Fit.Gap or 30, 0)
+                    Label.Size = UDim2.new(1, Small and -Fit.Gap or -30, 1, 0)
+                    Padding.PaddingLeft, Padding.PaddingRight = UDim.new(0, Pad), UDim.new(0, Pad)
+
+                    local Inner = if Compact then Width elseif not ShowText then 22 + Pad * 2 else math.min(Width, Text + Fit.Gap + Pad * 2 + 8)
+                    Holder.AnchorPoint = Vector2.new(0.5, 0.5)
+                    Holder.Size = Row and UDim2.new(0, Inner, 0, math.min(Height, 44)) or UDim2.fromScale(1, 1)
+                    PlaceTab(Button)
+                end
+            end
+        end
+        local ArrangeQueued = false
+        QueueArrange = function()
+            if ArrangeQueued then return end
+            ArrangeQueued = true
+            task.defer(function()
+                ArrangeQueued = false
+                if not Library.Unloaded then Arrange() end
+            end)
         end
 
         --// A detached bar keeps the size and direction it had while docked
@@ -5199,20 +5336,66 @@ do
             end
         end))
 
-        local function Reorder(Button, Point)
-            local List = Buttons()
-            for Index, Other in List do
-                if Other ~= Button and Library:MouseIsOverFrame(Other, Point) then
-                    table.remove(List, table.find(List, Button))
-                    table.insert(List, Index, Button)
-                    for Order, Item in List do
-                        Item.LayoutOrder = Order
-                        Saved[NameOf(Item)] = Order
-                    end
-                    return
-                end
+        --// Start of every tab along the bar, in layout order
+        local function SlotStarts(List)
+            local Starts, Total = {}, 0
+            for _, Button in List do
+                Starts[Button] = Total
+                Total += Slots[Button] or 0
             end
+            return Starts, Total
         end
+        local function Along(Point)
+            local Row = Layout.FillDirection == Enum.FillDirection.Horizontal
+            return (Row and Point.X + Tabs.CanvasPosition.X or not Row and Point.Y + Tabs.CanvasPosition.Y) / Library.DPIScale
+        end
+        local function DragTab(Current)
+            local Button = Current.Button
+            local List = Buttons()
+            local Starts, Total = SlotStarts(List)
+            if not Current.Slot then
+                Current.Slot, Current.Grab = Starts[Button], Along(Current.Start)
+                Button.ZIndex += 5
+            end
+
+            local Size = Slots[Button] or 0
+            local Want = math.clamp(Current.Slot + Along(Current.Point) - Current.Grab, 0, math.max(0, Total - Size))
+
+            --// Swap once the dragged tab is closer to another slot than to its own
+            local Others = table.clone(List)
+            table.remove(Others, table.find(Others, Button))
+            local Best, BestGap, Start = 1, math.huge, 0
+            for Index = 1, #Others + 1 do
+                local Gap = math.abs(Start - Want)
+                if Gap < BestGap then Best, BestGap = Index, Gap end
+                if Others[Index] then Start += Slots[Others[Index]] or 0 end
+            end
+            if List[Best] ~= Button then
+                table.insert(Others, Best, Button)
+                local NewStarts = SlotStarts(Others)
+                for Order, Item in Others do
+                    Offsets[Item] = (Offsets[Item] or 0) + Starts[Item] - NewStarts[Item]
+                    Item.LayoutOrder = Order
+                    Saved[NameOf(Item)] = Order
+                end
+                Starts = NewStarts
+            end
+            return Want - Starts[Button]
+        end
+        Library:GiveSignal(RunService.RenderStepped:Connect(function(Delta)
+            local Held, Goal
+            if Drag and Drag.Button and Drag.Moved then
+                Held, Goal = Drag.Button, DragTab(Drag)
+                Offsets[Held] = Offsets[Held] or 0
+            end
+            for Button, Offset in Offsets do
+                local To = Button == Held and Goal or 0
+                Offset = To + (Offset - To) * math.exp(-(Button == Held and 38 or 14) * Delta)
+                if Button ~= Held and math.abs(Offset) < 0.5 then Offset = nil end
+                Offsets[Button] = Offset
+                PlaceTab(Button)
+            end
+        end))
 
         local function Wire(Button)
             if not Button:IsA("TextButton") then return end
@@ -5231,6 +5414,13 @@ do
             Library:GiveSignal(Button:GetPropertyChangedSignal("BackgroundTransparency"):Connect(function()
                 if Button.BackgroundTransparency < 1 then Button.BackgroundTransparency = 1 end
             end))
+
+            Library:GiveSignal(Button:GetPropertyChangedSignal("Visible"):Connect(QueueArrange))
+            local Label = LabelOf(Button)
+            if Label then
+                Library:GiveSignal(Label:GetPropertyChangedSignal("Text"):Connect(QueueArrange))
+                Library:GiveSignal(Label:GetPropertyChangedSignal("FontFace"):Connect(QueueArrange))
+            end
 
             Library:GiveSignal(Button.InputBegan:Connect(function(Input)
                 if IsPress(Input) then
@@ -5261,7 +5451,7 @@ do
 
             if Drag.Button then
                 Tabs.ScrollingEnabled = false
-                Reorder(Drag.Button, Input.Position)
+                Drag.Point = Input.Position
                 return
             end
 
@@ -5282,6 +5472,7 @@ do
             Tabs.ScrollingEnabled = true
 
             if Current.Button then
+                if Current.Slot then Current.Button.ZIndex -= 5 end
                 if Current.Moved and writefile then
                     if makefolder and isfolder and not isfolder("Obsidian") then makefolder("Obsidian") end
                     pcall(writefile, OrderFile, Http:JSONEncode(Saved))
@@ -5568,6 +5759,23 @@ do
             })
             Groupbox:AddButton({ Text = "Spawn ball", Func = function() Api.SpawnBall(BallPick) end })
             Groupbox:AddButton({ Text = "Remove ball", Func = function() Api.RemoveBall() end })
+            Groupbox:AddDivider()
+            Groupbox:AddButton({ Text = "Spawn banana", Func = function() Api.SpawnBanana() end })
+                :AddButton({ Text = "Clear bananas", Func = function() Api.ClearBananas() end })
+            Groupbox:AddToggle(Prefix .. "BananaKeyOn", {
+                Text = "Use banana keybind",
+                Default = false,
+            })
+            Groupbox:AddLabel("Spawn banana key"):AddKeyPicker(Prefix .. "BananaKey", {
+                Text = "Spawn banana",
+                Default = "None",
+                Mode = "Press",
+                NoUI = true,
+                Callback = function()
+                    if Library.Toggles[Prefix .. "BananaKeyOn"].Value then Api.SpawnBanana() end
+                end,
+            })
+            Groupbox:AddDivider()
             Groupbox:AddToggle(Prefix .. "MascotGrab", {
                 Text = "Mascot can grab cursor",
                 Default = Library.MascotInteract == true,
@@ -13022,12 +13230,126 @@ function Library:Notify(...)
     return Data
 end
 
+-- Seasonal window decorations. The artwork is embedded as PNG data and loaded through the executor's
+-- custom asset functions; without them everything falls back to plain shapes and emoji.
+local SeasonArt = {}
+do
+    local Data = {
+        Atlas = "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",
+        Glow = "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",
+    }
+    local Rects = {
+        snowman = { 0, 0, 176, 248 },
+        sleigh = { 0, 250, 400, 136 },
+        ball = { 0, 388, 128, 128 },
+        shade = { 130, 388, 128, 128 },
+        hat = { 260, 388, 140, 124 },
+        pumpkin = { 0, 518, 124, 108 },
+        jack = { 126, 518, 124, 108 },
+        leaf1 = { 252, 518, 72, 72 },
+        leaf2 = { 326, 518, 72, 72 },
+        leaf3 = { 400, 518, 72, 72 },
+        leaf4 = { 0, 628, 72, 72 },
+        leaf5 = { 74, 628, 72, 72 },
+        leaf6 = { 148, 628, 72, 72 },
+        banana = { 288, 628, 80, 56 },
+        clump0 = { 370, 628, 56, 40 },
+        clump1 = { 428, 628, 56, 40 },
+        clump2 = { 0, 702, 56, 40 },
+        clump3 = { 58, 702, 56, 40 },
+    }
+    local Fallback = {
+        leaf1 = "🍁", leaf2 = "🍁", leaf3 = "🍂", leaf4 = "🍃", leaf5 = "🍃", leaf6 = "🍂",
+        snowman = "⛄", pumpkin = "🎃", jack = "🎃", hat = "🎩", sleigh = "🛷", banana = "🍌",
+    }
+    local Ids, Tried = {}, false
+
+    local function Decode(Text)
+        local Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        local Lookup = {}
+        for I = 1, 64 do Lookup[Alphabet:byte(I)] = I - 1 end
+        local Out, Count = table.create(#Text // 4), 0
+        for I = 1, #Text, 4 do
+            local A, B, C, D = Text:byte(I, I + 3)
+            local N = Lookup[A] * 262144 + Lookup[B] * 4096 + (Lookup[C] or 0) * 64 + (Lookup[D] or 0)
+            local Bytes = string.char(N // 65536, N // 256 % 256, N % 256)
+            Count += 1
+            Out[Count] = if D ~= 61 then Bytes elseif C ~= 61 then Bytes:sub(1, 2) else Bytes:sub(1, 1)
+        end
+        return table.concat(Out)
+    end
+
+    local function Load()
+        if Tried then return end
+        Tried = true
+        if not (getcustomasset and writefile and isfile) then return end
+        for Name, Text in Data do
+            pcall(function()
+                local Path = "Obsidian/assets/season_" .. Name .. "_151df3.png"
+                if not isfile(Path) then
+                    if makefolder and isfolder then
+                        for _, Folder in { "Obsidian", "Obsidian/assets" } do
+                            if not isfolder(Folder) then makefolder(Folder) end
+                        end
+                    end
+                    writefile(Path, Decode(Text))
+                end
+                Ids[Name] = getcustomasset(Path)
+            end)
+        end
+    end
+
+    -- Returns a centred sprite. Resize it freely; Name is a key of Rects or "glow".
+    function SeasonArt.Sprite(Name, Parent, ZIndex)
+        Load()
+        local Id = Name == "glow" and Ids.Glow or Ids.Atlas
+        local Gui
+        if Id then
+            Gui = Instance.new("ImageLabel")
+            Gui.Image = Id
+            local Rect = Rects[Name]
+            if Rect then
+                Gui.ImageRectOffset = Vector2.new(Rect[1], Rect[2])
+                Gui.ImageRectSize = Vector2.new(Rect[3], Rect[4])
+            end
+        elseif Fallback[Name] then
+            Gui = Instance.new("TextLabel")
+            Gui.Text = Fallback[Name]
+            Gui.TextScaled = true
+            Gui.TextColor3 = Color3.new(1, 1, 1)
+        else
+            Gui = Instance.new("Frame")
+            Gui.BackgroundColor3 = Color3.fromRGB(246, 250, 255)
+            local Corner = Instance.new("UICorner")
+            Corner.CornerRadius = UDim.new(1, 0)
+            Corner.Parent = Gui
+        end
+        Gui.Name = "Season_" .. Name
+        Gui.BackgroundTransparency = Gui:IsA("Frame") and 0 or 1
+        Gui.BorderSizePixel = 0
+        Gui.AnchorPoint = Vector2.new(0.5, 0.5)
+        Gui.ZIndex = ZIndex or 1
+        Gui.Parent = Parent
+        return Gui
+    end
+
+    function SeasonArt.Tint(Gui, Color, Transparency)
+        if Gui:IsA("ImageLabel") then
+            Gui.ImageColor3, Gui.ImageTransparency = Color, Transparency
+        elseif Gui:IsA("Frame") then
+            Gui.BackgroundColor3, Gui.BackgroundTransparency = Color, Transparency
+        else
+            Gui.TextTransparency = Transparency
+        end
+    end
+end
+
 -- A local-only 3D avatar pet. Its simulation uses GUI pixels, never world physics.
 local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
     local REST_SECONDS = 0.85
     local IDLE_TO_SLEEP = 90   -- seconds seated without interaction before he lies down
     local ZZZ_AFTER = 60       -- seconds asleep before the Z's start floating
-    Library.MascotInfo = {Visible=false, X=0, FeetY=0, RX=10, RY=20, Ground=false, Moving=false}
+    Library.MascotInfo = {Visible=false, X=0, FeetY=0, RX=10, RY=20, Ground=false, Moving=false, Dir=1, Velocity=Vector2.zero}
     local RISE_SECONDS = 0.27
     local Player = Players.LocalPlayer
     if not Player then return end
@@ -13073,7 +13395,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         Tracks = {}, AnimOK = false, WalkBlend = 0, WalkDir = 1, WalkPx = 0, Mode = nil,
         AI = {State="Idle", Timer=2}, Throws = {}, RevengeCD = 0, NextBeg = os.clock()+math.random(60,150),
         LastInteract = os.clock(), Sleeping = false, Emote = nil, Climb = nil, ClimbMoving = false,
-        Hold = nil, Ctx = nil, Ball = nil, Banana = nil, OverrideId = nil}
+        Hold = nil, Ctx = nil, Ball = nil, Bananas = {}, OverrideId = nil}
     local Rig, Joints, Focus, Distance, RigHeight = nil, {}, Vector3.zero, 10, 5
     local SeatMarker
     local Cfg = Config or {}
@@ -13108,14 +13430,15 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         task.delay(12, function() if Snd.Parent then Snd:Destroy() end end)
         return Snd
     end
-    -- True when the gui and every ancestor up to the ScreenGui is visible.
+    -- True when the gui and every ancestor up to its ScreenGui is visible.
     local function Shown(Gui)
         local Node = Gui
-        while Node and Node ~= ScreenGui do
+        while Node do
+            if Node:IsA("LayerCollector") then return Node.Enabled end
             if Node:IsA("GuiObject") and not Node.Visible then return false end
             Node = Node.Parent
         end
-        return Node == ScreenGui
+        return false
     end
     local function SetEmote(Kind, Dur, Extra)
         local E = {Kind=Kind, T=0, Dur=Dur}
@@ -13145,7 +13468,8 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         S.Sleeping = false
         S.Climb, S.ClimbMoving, S.Mode, S.Emote, S.SoftUntil = nil, false, nil, nil, nil
         S.LastInteract = os.clock()
-        if not S.Hold then S.AI = {State="Idle", Timer=2.5} end
+        -- Landing after the throw must not make him forget his revenge
+        if not S.Hold and S.AI.State ~= "Chase" then S.AI = {State="Idle", Timer=2.5} end
         if not S.Down or S.Rise then
             S.DownSide = math.abs(Impulse.X) > 20 and (Impulse.X < 0 and -1 or 1) or (S.Spin < 0 and -1 or 1)
         end
@@ -13216,6 +13540,10 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         if node == ScreenGui and InRect(point, Rect(ScreenGui), 0) then return point end
         return nil
     end
+    -- Seated on a groupbox his body can reach above the content area, he still belongs inside
+    local function SeatInside()
+        return S.Perch ~= nil and (S.Perch.Overview == true or S.Perch.Inner == true)
+    end
     local function sitOnOverview(RY)
         local P = overviewSeatPoint()
         if not P then return false end
@@ -13233,7 +13561,8 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         if Input and Input.UserInputType == Enum.UserInputType.Touch then
             return Vector2.new(Input.Position.X, Input.Position.Y)
         end
-        return UserInputService:GetMouseLocation()
+        -- GetMouseLocation counts the top bar, gui positions do not
+        return Vector2.new(Mouse.X, Mouse.Y)
     end
     local function FitCamera()
         local Yaw = S.Facing
@@ -13461,11 +13790,11 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         local FeetY = S.Position.Y + RY
         local X = S.Position.X
         local Best, BestD
-        local function Offer(Gui, Edge, Dd, L, R)
+        local function Offer(Gui, Edge, Dd, L, R, Other)
             if Dd > 240 or X < L-RX*0.3 or X > R+RX*0.3 then return end
             if not BestD or Dd < BestD then
                 BestD = Dd
-                Best = {Gui=Gui, Edge=Edge, Frac=math.clamp((X-L)/math.max(1,R-L), 0.04, 0.96)}
+                Best = {Gui=Gui, Edge=Edge, Other=Other, Frac=math.clamp((X-L)/math.max(1,R-L), 0.04, 0.96)}
             end
         end
         local Point = overviewSeatPoint()
@@ -13481,6 +13810,11 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
             end
             local M = Rect(Main)
             Offer(Main, "T", math.abs(M.T-FeetY), M.L, M.R)
+        end
+        if Ctx and not S.Inside then
+            for _, P in ipairs(Ctx.Outer) do Offer(P.Gui, "T", math.abs(P.Y-FeetY), P.L, P.R, P.Win ~= Main) end
+        end
+        if Ctx and Ctx.UIOpen then
             if S.Inside then
                 local C = Rect(Content)
                 Offer(Content, "B", math.abs(C.B-FeetY), C.L, C.R)
@@ -13497,7 +13831,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         end
         local P0 = Fn()
         if not P0 then return false end
-        S.Perch = {Fn=Fn, Velocity=Vector2.zero, LastPoint=P0, Screen=(Gui == ScreenGui)}
+        S.Perch = {Fn=Fn, Velocity=Vector2.zero, LastPoint=P0, Screen=(Gui == ScreenGui or Best.Other == true), Inner=Gui ~= Main and Gui:IsDescendantOf(Main)}
         S.Rise, S.Down, S.DownBlend, S.Sleeping, S.Climb = nil, false, 0, false, nil
         S.Ground, S.Velocity, S.Spin, S.Ragdoll = true, Vector2.zero, 0, 0
         S.Position = Vector2.new(P0.X, P0.Y-RY)
@@ -13848,7 +14182,11 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
                 S.NextZ = Now + 1.5
                 local Head = Rig:FindFirstChild("Head")
                 if Head then
-                    local P = Cam:WorldToViewportPoint(Head.Position)
+                    -- A viewport camera has no real ViewportSize, so project by hand
+                    local V = Cam.CFrame:PointToObjectSpace(Head.Position)
+                    local Half = View.AbsoluteSize.Y / 2
+                    local Zoom = Half / (-V.Z * math.tan(math.rad(Cam.FieldOfView / 2)))
+                    local P = Vector2.new(View.AbsoluteSize.X / 2 + V.X * Zoom, Half - V.Y * Zoom)
                     local Label = Instance.new("TextLabel")
                     Label.BackgroundTransparency = 1
                     Label.Text = "Z"
@@ -13996,7 +14334,8 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
                     if B.Pos.X < Sc.L+B.R then B.Pos = Vector2.new(Sc.L+B.R,B.Pos.Y); B.Vel = Vector2.new(math.abs(B.Vel.X)*Rest,B.Vel.Y) end
                     if B.Pos.X > Sc.R-B.R then B.Pos = Vector2.new(Sc.R-B.R,B.Pos.Y); B.Vel = Vector2.new(-math.abs(B.Vel.X)*Rest,B.Vel.Y) end
                     if B.Pos.Y+B.R >= Sc.B then FloorHit(Sc.B) end
-                    if Ctx.UIOpen then Top(Ctx.M); if Rail.Visible then Top(Ctx.N) end end
+                    if Ctx.UIOpen and Rail.Visible then Top(Ctx.N) end
+                    for _, P in ipairs(Ctx.Outer) do Top({L=P.L,R=P.R,T=P.Y}) end
                 end
                 -- The mascot is a soft ellipse; the ball bounces off it.
                 local Ex = (B.Pos.X-S.Position.X)/(Ctx.RX+B.R)
@@ -14042,27 +14381,35 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         S.Ground = false
         S.Mode = nil
     end
-    local function SpawnBanana(Dir, Ctx, Now)
-        if S.Banana and S.Banana.Gui.Parent then return end
-        local L, R = SupRange(Ctx)
-        local BX = S.Position.X + Dir*(90+math.random()*110)
-        if BX < L+10 or BX > R-10 then return end
-        local Gui = Instance.new("TextLabel")
+    local MAX_BANANAS, BANANA_LIFE = 10, 600
+    -- Drops a banana at X; it falls onto whatever is below. Returns false when ten are out already.
+    local function DropBanana(X, Y, Inside, Scale)
+        if #S.Bananas >= MAX_BANANAS then return false end
+        local Gui = SeasonArt.Sprite("banana", ScreenGui, 14)
         Gui.Name = "MascotBanana"
-        Gui.BackgroundTransparency = 1
-        Gui.Text = "🍌"
-        Gui.TextSize = math.floor(22*Ctx.Scale)
-        Gui.AnchorPoint = Vector2.new(0.5, 0.5)
-        Gui.Size = UDim2.fromOffset(26*Ctx.Scale, 26*Ctx.Scale)
-        Gui.ZIndex = 14
-        Gui.Parent = ScreenGui
-        S.Banana = {Gui=Gui, X=BX, FeetY=S.Position.Y+Ctx.RY, SupGui=S.SupGui, Born=Now}
+        Gui.Size = UDim2.fromOffset(34*Scale, 24*Scale)
+        table.insert(S.Bananas, {Gui=Gui, X=X, Y=Y, VY=0, Inside=Inside, Born=os.clock()})
+        return true
     end
-    local function Slip(Ctx)
-        local B = S.Banana
+    local function ClearBananas()
+        for _, B in ipairs(S.Bananas) do B.Gui:Destroy() end
+        table.clear(S.Bananas)
+    end
+    local function SpawnBanana()
+        local Ctx = S.Ctx
+        if not Ctx or not S.Initialized then return false end
+        local Sp = Ctx.Inside and Ctx.C or Ctx.Screen
+        local Dir = S.Mode == "Walk" and S.WalkDir or (math.random() < 0.5 and -1 or 1)
+        local X = S.Position.X + Dir*(50+math.random()*150)*Ctx.Scale
+        if X < Sp.L+20 or X > Sp.R-20 then X = S.Position.X*2 - X end
+        X = math.clamp(X, Sp.L+20, math.max(Sp.L+20, Sp.R-20))
+        if DropBanana(X, S.Position.Y - Ctx.RY, Ctx.Inside, Ctx.Scale) then return true end
+        Library:Notify({Title = "Mascot", Description = "10 bananas are already out", Time = 3})
+        return false
+    end
+    local function Slip(Index)
         local Dir = (S.WalkDir ~= 0) and S.WalkDir or 1
-        if B then B.Gui:Destroy() end
-        S.Banana = nil
+        table.remove(S.Bananas, Index).Gui:Destroy()
         PlayFrom(SlipIds, 1.2)
         S.Mode, S.Climb = nil, nil
         S.Position = S.Position + Vector2.new(0,-6)
@@ -14072,18 +14419,81 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         Knock(Vector2.new(Dir*700, -1100), 1.3)
         S.AI = {State="Idle", Timer=3}
     end
+    local function BananaStep(D, Ctx, Now)
+        local Root = ScreenGui.AbsolutePosition
+        for I = #S.Bananas, 1, -1 do
+            local B = S.Bananas[I]
+            local Hidden = B.Inside and not Ctx.UIOpen
+            if not B.Gui.Parent or Now-B.Born > BANANA_LIFE then
+                B.Gui:Destroy()
+                table.remove(S.Bananas, I)
+            elseif Hidden then
+                B.Gui.Visible = false
+            else
+                -- Nearest surface at or below it, checked every frame so it rides moving windows
+                local Sp = B.Inside and Ctx.C or Ctx.Screen
+                local Floor, On = Sp.B, nil
+                if B.Sup and B.Sup.Parent and Shown(B.Sup) then
+                    local R = Rect(B.Sup)
+                    if math.abs(R.T-B.Y) < 60 then
+                        B.X, B.Y = R.L+B.Off, R.T
+                    end
+                end
+                for _, P in ipairs(B.Inside and Ctx.Plats or Ctx.Outer) do
+                    if B.X >= P.L and B.X <= P.R and P.Y >= B.Y-4 and P.Y < Floor then Floor, On = P.Y, P.Gui end
+                end
+                if B.Inside then B.X = math.clamp(B.X, Sp.L+8, math.max(Sp.L+8, Sp.R-8)) end
+                if B.Y < Floor-1 then
+                    B.Sup = nil
+                    B.VY = B.VY + 900*D
+                    B.Y = B.Y + B.VY*D
+                end
+                if B.Y >= Floor-1 then
+                    B.Y, B.VY, B.Sup = Floor, 0, On
+                    B.Off = On and B.X-Rect(On).L or 0
+                end
+                B.Gui.Visible = true
+                B.Gui.Position = UDim2.fromOffset(B.X-Root.X, B.Y-10*Ctx.Scale-Root.Y)
+                if S.Ground and not S.Down and not S.Grab and not S.Perch and not S.Climb and (B.Inside == true) == (Ctx.Inside == true)
+                    and math.abs(S.Position.X-B.X) < Ctx.RX*0.7 and math.abs((S.Position.Y+Ctx.RY)-B.Y) < 16 then
+                    Slip(I)
+                end
+            end
+        end
+    end
     local function PlanPlatform(Ctx)
         local FeetY = S.Position.Y + Ctx.RY
+        local WL, WR = SupRange(Ctx)
         local Cands = {}
-        for _, P in ipairs(Ctx.Plats) do
-            if P.Gui ~= S.SupGui then Cands[#Cands+1] = P end
+        for _, P in ipairs(Ctx.Inside and Ctx.Plats or Ctx.Outer) do
+            local H = FeetY - P.Y
+            local Plan = {P=P, H=H}
+            if P.Gui == S.SupGui or (P.Solid and math.abs(H) < 14) then
+                Plan = nil
+            elseif not Ctx.Inside and H > 12 and (P.Solid or H > 260*Ctx.Scale) then
+                -- Outside he scales the side of a window, if he can get to it from where he stands
+                Plan = nil
+                local W = P.W
+                if P.Top and FeetY - W.B < 300*Ctx.Scale then
+                    for _, Side in ipairs(math.random() < 0.5 and {-1,1} or {1,-1}) do
+                        local X = Side == -1 and W.L-Ctx.RX-2 or W.R+Ctx.RX+2
+                        if X >= WL-4 and X <= WR+4 and X > Ctx.Screen.L+Ctx.RX and X < Ctx.Screen.R-Ctx.RX then
+                            Plan = {P=P, H=H, Side=Side, Climb=true}
+                            break
+                        end
+                    end
+                end
+            end
+            if Plan then Cands[#Cands+1] = Plan end
         end
-        local P = Cands[math.random(math.max(1,#Cands))]
-        if not P then return false end
+        local Plan = Cands[math.random(math.max(1,#Cands))]
+        if not Plan then return false end
+        local P, H = Plan.P, Plan.H
         local Lo, Hi = P.L+Ctx.RX, P.R-Ctx.RX
         local TX = Hi > Lo and Lo+math.random()*(Hi-Lo) or (P.L+P.R)/2
-        local H = FeetY - P.Y
-        if H > 260*Ctx.Scale then
+        if Plan.Climb then
+            S.AI = {State="ClimbWalk", Target=P, Timer=25, Wall=Plan.Side}
+        elseif Ctx.Inside and H > 260*Ctx.Scale then
             S.AI = {State="ClimbWalk", Target=P, Timer=18,
                 Wall=((P.L+P.R)/2 < (Ctx.Space.L+Ctx.Space.R)/2) and -1 or 1}
         elseif H > 12 then
@@ -14100,6 +14510,8 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
             and not InRect(S.Position, Ctx.M, 0) then
             local Lo, Hi = math.max(Ctx.M.L+Ctx.RX, Ctx.Screen.L+Ctx.RX), math.min(Ctx.M.R-Ctx.RX, Ctx.Screen.R-Ctx.RX)
             if Hi > Lo then
+                -- Counted from the start: getting knocked over must not make him start again at once
+                S.NextBeg = Now + math.random(200,420)
                 S.AI = {State="BegWalk", TargetX=Lo+math.random()*(Hi-Lo), Timer=12}
                 return
             end
@@ -14108,11 +14520,35 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
             S.AI = {State="Play", Timer=14, Kicks=0, NextKick=0}
             return
         end
-        if Ctx.Inside and R < 0.58 and #Ctx.Plats > 0 and PlanPlatform(Ctx) then return end
+        if #S.Bananas > 0 and math.random() < 0.35 then
+            -- He never learns: stroll right across a banana lying on the same surface
+            for _, B in ipairs(S.Bananas) do
+                if math.abs(B.Y-(S.Position.Y+Ctx.RY)) < 10 and B.X > L and B.X < Rr then
+                    local Past = math.clamp(B.X+(B.X > S.Position.X and 60 or -60), L, Rr)
+                    S.AI = {State="Walk", TargetX=Past, Timer=12, LastX=S.Position.X, Stuck=0}
+                    return
+                end
+            end
+        end
+        local High = not Ctx.Inside and Ctx.Screen.B-(S.Position.Y+Ctx.RY) > 40
+        if High and R < 0.5 then
+            -- On top of a window he likes long walks through the snow or leaves, and sometimes hops off
+            local TX = (S.Position.X-L > Rr-S.Position.X) and L+Ctx.RX or Rr-Ctx.RX
+            if math.random() < 0.3 then
+                local Off = TX < S.Position.X and L-Ctx.RX*3 or Rr+Ctx.RX*3
+                if Off > Ctx.Screen.L+Ctx.RX and Off < Ctx.Screen.R-Ctx.RX then TX = Off end
+            end
+            S.AI = {State="Walk", TargetX=TX, Timer=20, LastX=S.Position.X, Stuck=0}
+            return
+        end
+        if R < 0.58 and PlanPlatform(Ctx) then return end
         if R < 0.82 and Rr-L > 40 then
             local TX = L+math.random()*(Rr-L)
             local Dir = TX > S.Position.X and 1 or -1
-            if math.random() < 0.2 then SpawnBanana(Dir, Ctx, Now) end
+            if math.random() < 0.2 and #S.Bananas == 0 then
+                local BX = S.Position.X + Dir*(90+math.random()*110)
+                if BX > L+10 and BX < Rr-10 then DropBanana(BX, S.Position.Y+Ctx.RY-30, Ctx.Inside, Ctx.Scale) end
+            end
             S.AI = {State="Walk", TargetX=TX, Timer=10, LastX=S.Position.X, Stuck=0}
         elseif R < 0.93 then
             local Kinds = {"Wave","Look","Cheer"}
@@ -14164,8 +14600,14 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         elseif St == "ClimbWalk" then
             A.Timer = A.Timer - D
             local Wx = A.Wall == -1 and (Ctx.Space.L+Ctx.RX*0.9) or (Ctx.Space.R-Ctx.RX*0.9)
+            local Win = A.Target.Win
+            if Win then
+                if not Win.Parent or not Shown(Win) then S.AI = {State="Idle", Timer=1}; return end
+                local W = Rect(Win)
+                Wx = A.Wall == -1 and W.L-Ctx.RX-2 or W.R+Ctx.RX+2
+            end
             if WalkTo(Wx, 1.1, D, Ctx) then
-                S.Climb = {Side=A.Wall, Gui=A.Target.Gui}
+                S.Climb = {Side=A.Wall, Gui=A.Target.Gui, Win=Win}
                 S.AI = {State="Idle", Timer=1}
             elseif A.Timer <= 0 then S.AI = {State="Idle", Timer=1} end
         elseif St == "Play" then
@@ -14201,7 +14643,9 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
             S.Mode = nil
             A.Timer = A.Timer - D
             if Now >= A.NextHop and S.Ground then
-                Hop(480)
+                -- Jump as high as the gap allows without hitting his head on the window
+                local Gap = S.Position.Y-Ctx.RY-Ctx.M.B-6
+                Hop(math.clamp(math.sqrt(1800*math.max(Gap,0)), 130, 480))
                 A.NextHop = Now + 0.95
             end
             if A.Timer <= 0 or not Ctx.UIOpen then
@@ -14212,9 +14656,9 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         elseif St == "Chase" then
             if not InteractOK() then S.AI = {State="Idle", Timer=2}; return end
             A.Timer = A.Timer - D
-            local Mouse = UserInputService:GetMouseLocation()
-            local Dx = Mouse.X - S.Position.X
-            local Dist = (Mouse - S.Position).Magnitude
+            local Cursor = InputPoint()
+            local Dx = Cursor.X - S.Position.X
+            local Dist = (Cursor - S.Position).Magnitude
             if Dist < 46*Ctx.Scale then
                 S.Hold = {Until=Now+math.random(4,7), Dir=Dx >= 0 and 1 or -1, Flip=Now+1.3}
                 S.AI = {State="Hold"}
@@ -14223,12 +14667,12 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
                 S.Mode = nil
                 S.AI = {State="Idle", Timer=2}
             else
-                local Above = (S.Position.Y+Ctx.RY) - Mouse.Y
+                local Above = (S.Position.Y+Ctx.RY) - Cursor.Y
                 if math.abs(Dx) < 70*Ctx.Scale and Above > 40*Ctx.Scale and Above < 330*Ctx.Scale and Now >= (A.NextJump or 0) then
                     Hop(math.sqrt(1800*(Above+60)), math.clamp(Dx*2.5,-300,300))
                     A.NextJump = Now + 0.9
                 else
-                    WalkTo(Mouse.X, 1.8, D, Ctx)
+                    WalkTo(Cursor.X, 1.8, D, Ctx)
                 end
             end
         elseif St == "Hold" then
@@ -14274,6 +14718,107 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         for _, B in pairs(Tab.Tabboxes or {}) do Add(B) end
         return List
     end
+    -- Windows of other scripts (Obsidian, its forks and similar libraries). Their top edge and
+    -- groupboxes become platforms. Library:AddMascotSurface(Frame) adds one by hand.
+    local Windows, NextScan = {}, 0
+    local RobloxGuis = {"robloxgui", "experiencechat", "topbar", "playerlist", "purchaseprompt", "devconsole", "captureoverlay",
+        "headset", "toast", "bubblechat", "inexperience", "foundation", "themeprovider", "teleport", "notification", "roblox"}
+    local function FindBoxes(Win)
+        local Boxes, Width, Budget = {}, Win.AbsoluteSize.X, 900
+        local function Walk(Node, Clip, Depth)
+            for _, Child in ipairs(Node:GetChildren()) do
+                Budget = Budget - 1
+                if Budget <= 0 then return end
+                if Child:IsA("GuiObject") and Child.Visible then
+                    local Size = Child.AbsoluteSize
+                    if Clip and Size.X >= Width*0.22 and Size.Y >= 40 and Child.BackgroundTransparency < 1 and not Child:IsA("TextLabel") then
+                        Boxes[#Boxes+1] = {Gui=Child, Clip=Clip}
+                    elseif Depth < 12 then
+                        Walk(Child, Child:IsA("ScrollingFrame") and Child or Clip, Depth+1)
+                    end
+                end
+            end
+        end
+        Walk(Win, nil, 0)
+        return Boxes
+    end
+    local function ScanWindows(Screen)
+        local Found, Seen = {}, {}
+        local function Add(Gui)
+            if not Seen[Gui] then
+                Seen[Gui] = true
+                Found[#Found+1] = {Gui=Gui, Boxes=FindBoxes(Gui)}
+            end
+        end
+        local SW, SH = Screen.R-Screen.L, Screen.B-Screen.T
+        local function LooksLikeWindow(Gui)
+            local Size = Gui.AbsoluteSize
+            if Size.X < 220 or Size.Y < 140 or Size.X > SW*0.92 or Size.Y > SH*0.95 then return false end
+            if Gui.BackgroundTransparency > 0.95 and not Gui:IsA("ImageLabel") and not Gui:IsA("CanvasGroup") then return false end
+            return Gui:FindFirstChildWhichIsA("ScrollingFrame", true) ~= nil and Gui:FindFirstChildWhichIsA("TextLabel", true) ~= nil
+        end
+        local function Search(Node, Depth)
+            for _, Child in ipairs(Node:GetChildren()) do
+                if Child:IsA("GuiObject") and Child.Visible then
+                    if LooksLikeWindow(Child) then Add(Child)
+                    elseif Depth < 3 then Search(Child, Depth+1) end
+                end
+            end
+        end
+        local function Root(Holder, NamedOnly)
+            for _, Gui in ipairs(Holder:GetChildren()) do
+                pcall(function()
+                    if not Gui:IsA("ScreenGui") then
+                        if Gui:IsA("Folder") then Root(Gui, NamedOnly) end
+                        return
+                    end
+                    if Gui == ScreenGui or not Gui.Enabled then return end
+                    local Name = Gui.Name:lower()
+                    if NamedOnly and not (Name:find("obsidian") or Name:find("linoria") or Name:find("oblivion")) then return end
+                    for _, Skip in ipairs(RobloxGuis) do
+                        if Name:find(Skip, 1, true) then return end
+                    end
+                    Search(Gui, 1)
+                end)
+            end
+        end
+        local Hidden = select(2, pcall(gethui))
+        if typeof(Hidden) == "Instance" then pcall(Root, Hidden) end
+        if Hidden ~= CoreGui then pcall(Root, CoreGui) end
+        pcall(function() Root(Player:FindFirstChildOfClass("PlayerGui"), true) end)
+        for _, Gui in ipairs(Library.MascotSurfaces or {}) do
+            if typeof(Gui) == "Instance" and Gui:IsA("GuiObject") and Gui.Parent then Add(Gui) end
+        end
+        return Found
+    end
+    -- Everything he can stand on outside the menu: its own top edge plus other windows
+    local function BuildOuter(UIOpen, M, Screen, Now)
+        local List = {}
+        if UIOpen then
+            List[1] = {L=M.L, R=M.R, Y=M.T, Gui=Main, Win=Main, W=M, Top=true, Solid=true}
+        end
+        if Now > NextScan then
+            NextScan = Now + 2
+            Windows = ScanWindows(Screen)
+        end
+        for _, Win in ipairs(Windows) do
+            if Win.Gui.Parent and Shown(Win.Gui) then
+                local W = Rect(Win.Gui)
+                if W.T > Screen.T+20 then
+                    List[#List+1] = {L=W.L, R=W.R, Y=W.T, Gui=Win.Gui, Win=Win.Gui, W=W, Top=true}
+                end
+                for _, Box in ipairs(Win.Boxes) do
+                    if Box.Gui.Parent and Box.Clip.Parent and Shown(Box.Gui) then
+                        local R, Cl = Rect(Box.Gui), Rect(Box.Clip)
+                        if R.T > math.max(Cl.T-1, W.T+14) and R.T < math.min(Cl.B, W.B)-26 and R.R > Cl.L and R.L < Cl.R then
+                            List[#List+1] = {L=math.max(R.L,Cl.L), R=math.min(R.R,Cl.R), Y=R.T, Gui=Box.Gui, Win=Win.Gui, W=W}
+                        end
+                    end
+                end
+            end
+        end
+        return List
+    end
     local function HideAll(Info)
         Gesture = nil
         Pet.Visible = false
@@ -14300,7 +14845,8 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         local N=Rect(Rail)
         if not UIOpen then
             -- Closing the window takes the mascot with it only while he is inside or perched on it.
-            local InUI = (S.Perch ~= nil and not S.Perch.Screen) or S.Inside or InRect(S.Position, M, 0)
+            local InUI = (S.Perch ~= nil and not S.Perch.Screen) or S.Inside
+                or (InRect(S.Position, M, 0) and not S.SupOther and not (S.Perch and S.Perch.Screen))
             if InUI or not S.Initialized then
                 if not S.Initialized then S.StartupPoint,S.StartupMain,S.StartupStable=nil,nil,0 end
                 HideAll(Info)
@@ -14336,7 +14882,8 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         S.Clock=S.Clock+D
         if not UIOpen then S.Inside = false end
         local Plats = UIOpen and BuildPlatforms(C) or {}
-        local Ctx = {UIOpen=UIOpen, Inside=UIOpen and S.Inside, Plats=Plats, C=C, M=M, N=N, H=H, Screen=Screen,
+        local Outer = BuildOuter(UIOpen, M, Screen, Now)
+        local Ctx = {UIOpen=UIOpen, Inside=UIOpen and S.Inside, Plats=Plats, Outer=Outer, C=C, M=M, N=N, H=H, Screen=Screen,
             Space=(UIOpen and S.Inside) and C or Screen, RX=RX, RY=RY, Scale=Scale}
         S.Ctx = Ctx
         if S.Ground and not S.Perch and not S.Grab and S.LastRadiusY then
@@ -14346,14 +14893,16 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         S.LastRadiusY = RY
         -- Follow the groupbox he stands on while the tab scrolls or resizes.
         if S.Ground and S.SupGui and not S.Perch and not S.Grab then
-            for _, P in ipairs(Plats) do
+            for _, P in ipairs(S.Inside and Plats or Outer) do
                 if P.Gui == S.SupGui and math.abs(P.Y-(S.Position.Y+RY)) < 40 then
-                    S.Position = Vector2.new(S.Position.X, P.Y-RY)
+                    -- Other windows also carry him sideways
+                    local Shift = (P.Win and S.SupX) and P.L-S.SupX or 0
+                    S.Position = Vector2.new(S.Position.X+Shift, P.Y-RY)
                 end
             end
         end
         S.Ground=false
-        S.SupL, S.SupR, S.SupGui = nil, nil, nil
+        S.SupL, S.SupR, S.SupGui, S.SupX, S.SupOther = nil, nil, nil, nil, nil
         if S.Perch and not S.Grab then
             local OldRail=S.Prev and S.Prev.N or N
             local Point, OldPoint
@@ -14388,9 +14937,9 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
                 local Shake=UserMove and (Library.MascotLayoutPending or 0)==0 and (SurfaceV.Magnitude>650 or Jolt>420)
                 local lostRail = not S.Perch.Overview and not S.Perch.Fn and (not Rail.Visible or N.R-N.L<10 or N.B-N.T<10)
                 if lostRail or Shake then
+                    S.Inside=SeatInside() or InRect(S.Position,C,0)
                     S.Perch=nil
                     S.Sleeping=false
-                    S.Inside=InRect(S.Position,C,0)
                     S.Velocity=ClampV(SurfaceV*0.75+Vector2.new(0,-160),1200)
                     S.Spin=math.clamp(S.Velocity.X/90,-12,12)
                     Knock(S.Velocity,0.9)
@@ -14459,16 +15008,22 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
                 -- Scale the wall: gravity is off, he moves straight up the side of the window.
                 local Cl = S.Climb
                 local Target
-                for _, P in ipairs(Plats) do if P.Gui == Cl.Gui then Target = P end end
-                if not Target or not UIOpen or not S.Inside then
+                for _, P in ipairs(Cl.Win and Outer or Plats) do if P.Gui == Cl.Gui then Target = P end end
+                if not Target or (not Cl.Win and not (UIOpen and S.Inside)) then
                     S.Climb = nil
                     S.ClimbMoving = false
                 else
                     local WallX = Cl.Side == -1 and (C.L+RX*0.9) or (C.R-RX*0.9)
+                    local Rate = 62
+                    if Cl.Win then
+                        WallX = Cl.Side == -1 and Target.W.L-RX-2 or Target.W.R+RX+2
+                        -- Below the window there is no wall yet, so he leaps up to it
+                        if S.Position.Y-RY > Target.W.B then Rate = 420 end
+                    end
                     S.Velocity = Vector2.zero
                     S.Ground = true
                     S.ClimbMoving = true
-                    S.Position = Vector2.new(WallX, S.Position.Y - 62*Scale*D)
+                    S.Position = Vector2.new(WallX, S.Position.Y - Rate*Scale*D)
                     if S.Position.Y + RY <= Target.Y - 2 then
                         local InX = math.clamp(WallX - Cl.Side*(RX+10), Target.L+RX*0.3, Target.R-RX*0.3)
                         S.Position = Vector2.new(InX, Target.Y - RY)
@@ -14518,11 +15073,10 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
                         if math.abs(BeforeV.X)<180 then RailSeat(NR,RX,RY,false) end
                     end
                 end
-                if not RailTopHit and UIOpen and S.Inside then
-                    -- Groupboxes of the open tab are one-way platforms.
+                local function LandOn(List)
                     local Feet2 = S.Position.Y+RY
-                    for _, P in ipairs(Plats) do
-                        if S.Velocity.Y >= 0 and BeforeFeet <= P.Y+5 and Feet2 >= P.Y
+                    for _, P in ipairs(List) do
+                        if not P.Solid and S.Velocity.Y >= 0 and BeforeFeet <= P.Y+5 and Feet2 >= P.Y
                             and S.Position.X >= P.L-RX*0.2 and S.Position.X <= P.R+RX*0.2 then
                             local BeforeV=S.Velocity
                             local VY,Hit=Reflect(BeforeV.Y,0,false,0.28)
@@ -14531,13 +15085,17 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
                             OnImpact(BeforeV,S.Velocity)
                             if Hit==0 then
                                 S.Ground=true
-                                S.SupL,S.SupR,S.SupGui=P.L,P.R,P.Gui
+                                S.SupL,S.SupR,S.SupGui,S.SupX,S.SupOther=P.L,P.R,P.Gui,P.L,P.Win ~= nil
                                 S.GroundVX=0
                                 S.Velocity=Vector2.new(S.Velocity.X*math.exp(-9*Step),0)
                             end
                             break
                         end
                     end
+                end
+                if not RailTopHit and UIOpen and S.Inside then
+                    -- Groupboxes of the open tab are one-way platforms.
+                    LandOn(Plats)
                     local Space = Interpolate(Old.C,C,B)
                     local PriorSpace = Interpolate(Old.C,C,A)
                     local function Overlaps(R)
@@ -14559,7 +15117,8 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
                         Solid(Interpolate(Old.M,M,B),Interpolate(Old.M,M,A),Step,RX,RY)
                         if Header.Visible then Solid(Interpolate(Old.H,H,B),Interpolate(Old.H,H,A),Step,RX,RY) end
                     end
-                    Bounds(Screen,Screen,Step,RX,RY,0.30)
+                    if not S.Ground and not S.Perch then LandOn(Outer) end
+                    if not S.SupGui then Bounds(Screen,Screen,Step,RX,RY,0.30) end
                 end
                 if S.Perch then
                     S.Position=Vector2.new(N.L+(N.R-N.L)*S.Perch.Fraction,N.T-RY)
@@ -14599,23 +15158,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         end
         S.LastSupGui = S.SupGui
 
-        -- Banana
-        local Ba = S.Banana
-        if Ba then
-            if not Ba.Gui.Parent or Now-Ba.Born > 30 then
-                Ba.Gui:Destroy(); S.Banana = nil
-            else
-                local FeetY = Ba.FeetY
-                if Ba.SupGui and Ba.SupGui.Parent then FeetY = Rect(Ba.SupGui).T end
-                Ba.FeetY = FeetY
-                Ba.Gui.Position = UDim2.fromOffset(Ba.X-RootPos.X, FeetY-11-RootPos.Y)
-                if S.Ground and not S.Down and not S.Grab and math.abs(S.Position.X-Ba.X) < RX*0.7
-                    and math.abs((S.Position.Y+RY)-FeetY) < 16 then
-                    Slip(Ctx)
-                end
-            end
-        end
-
+        BananaStep(D, Ctx, Now)
         BallStep(D, Ctx, Scale)
 
         -- Cursor grab: the mascot pins the real cursor to his hand while he runs around.
@@ -14624,7 +15167,7 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
                 S.Hold = nil
             else
                 local Hand = S.Position + Vector2.new(S.WalkDir*RX*0.85, -RY*0.12)
-                local Cur = UserInputService:GetMouseLocation()
+                local Cur = InputPoint()
                 local Dl = Hand - Cur
                 if Dl.Magnitude > 0.5 then
                     pcall(mousemoverel, math.clamp(Dl.X,-400,400), math.clamp(Dl.Y,-400,400))
@@ -14651,19 +15194,39 @@ local function CreateAvatarMascot(Main, Content, Header, Rail, Config)
         Info.X, Info.FeetY, Info.RX, Info.RY = S.Position.X, S.Position.Y+RY, RX, RY
         Info.Ground = S.Ground
         Info.Moving = S.Mode == "Walk"
+        Info.Dir, Info.Velocity = S.WalkDir, S.Velocity
+        Info.Ball = S.Ball and S.Ball.Gui.Visible and S.Ball or nil
     end))
 
     -- Public handle used by the settings tab.
+    local function Hit(Velocity, Power)
+        if S.Grab or not S.Initialized or not Pet.Visible then return end
+        S.Inside = Main.Visible and (SeatInside() or InRect(S.Position, Rect(Content), 0))
+        S.Perch, S.Hold, S.Climb, S.Sleeping = nil, nil, nil, false
+        S.Ground = false
+        S.Position = S.Position + Vector2.new(0,-4)
+        S.Velocity = ClampV(Velocity*0.6*Power + Vector2.new(0,-190*Power), 1500)
+        S.Spin = math.clamp(Velocity.X/70, -12, 12)
+        S.LastHit = os.clock()
+        PlayFrom(HitIds, 1)
+        Knock(Velocity*0.8, 1.1)
+    end
+    function Library:AddMascotSurface(Frame)
+        Library.MascotSurfaces = Library.MascotSurfaces or {}
+        table.insert(Library.MascotSurfaces, Frame)
+        NextScan = 0
+    end
     Library.MascotApi = {
         SetUser = SetUser,
+        Hit = Hit,
+        SpawnBanana = SpawnBanana,
+        ClearBananas = ClearBananas,
         SpawnBall = SpawnBall,
         RemoveBall = RemoveBall,
         BallNames = BallNames,
     }
 end
 
--- Seasonal window decorations: snow + snowman + Santa (Christmas), leaves + pumpkins (Halloween),
--- a pilgrim hat (Thanksgiving) and fireworks (New Year). The mascot can sweep snow and leaves off the top edge.
 local function CreateSeasonalDecor(Main)
     local Decor = Instance.new("Frame")
     Decor.Name = "SeasonDecor"
@@ -14676,6 +15239,14 @@ local function CreateSeasonalDecor(Main)
     local State = Library.Seasonal
     local Dirty = true
     function Library:RefreshSeasonal() Dirty = true end
+
+    local White = Color3.new(1, 1, 1)
+    local Sprite, Tint = SeasonArt.Sprite, SeasonArt.Tint
+    local function Rand(A, B) return A + math.random() * (B - A) end
+    local function Smooth(T)
+        T = math.clamp(T, 0, 1)
+        return T * T * (3 - 2 * T)
+    end
 
     local function Today()
         if typeof(getgenv) == "function" then
@@ -14699,372 +15270,800 @@ local function CreateSeasonalDecor(Main)
         return AutoEvent()
     end
 
-    local function Fr(Parent, W, H, Color, Radius)
-        local F = Instance.new("Frame")
-        F.BorderSizePixel = 0
-        F.BackgroundColor3 = Color
-        F.Size = UDim2.fromOffset(W, H)
-        if Radius then
-            local C = Instance.new("UICorner")
-            C.CornerRadius = Radius == "full" and UDim.new(1, 0) or UDim.new(0, Radius)
-            C.Parent = F
-        end
-        F.Parent = Parent
-        return F
+    local function Put(Gui, X, Y, G)
+        Gui.Position = UDim2.fromOffset(math.round(X - G.Root.X), math.round(Y - G.Root.Y))
     end
-    local function Pos(Gui, X, Y, Root)
-        Gui.Position = UDim2.fromOffset(X-Root.X, Y-Root.Y)
+    -- Top edge of the window at X, following its rounded corners.
+    local function Edge(X, G)
+        local In = math.min(X - G.L, G.R - X)
+        if In < 0 or G.Radius <= 0 or In >= G.Radius then return G.T end
+        return G.T + G.Radius - math.sqrt(G.Radius ^ 2 - (G.Radius - In) ^ 2)
     end
 
-    -- Falling particles that pile up along the window's top edge (shared by snow and leaves).
-    local function MakeFall(Box, Count, Make)
-        local Pool = {}
-        for I = 1, Count do
-            local Gui = Make(I)
-            Pool[I] = {Gui=Gui, X=0, Y=-9999, VX=0, VY=0, Thrown=false, Rot=0, Spin=math.random(-90,90)}
-        end
-        return Pool
-    end
-
-    local function Snow(G, Santa)
-        local Box = Instance.new("Folder"); Box.Parent = Decor
-        local CW, Cols = 12, {}
+    -- ------------------------------------------------------------------
+    -- Winter: snowbank, snowballs, snowman, Santa
+    -- ------------------------------------------------------------------
+    local function Snow(Santa)
         local Obj = {}
-        local HMAX = 10
-        local Flakes = MakeFall(Box, 42, function()
-            local F = Fr(Box, 4, 4, Color3.fromRGB(255,255,255), "full")
-            F.AnchorPoint = Vector2.new(0.5, 0.5)
-            return F
-        end)
-        local function Respawn(Fl, Top, L, R, Initial)
-            Fl.X = L + math.random()*(R-L)
-            Fl.Y = Top - 20 - math.random()*(Initial and 200 or 40)
-            Fl.VX, Fl.VY, Fl.Thrown = 0, 28+math.random()*26, false
-            local S = 3+math.random()*3
-            Fl.Gui.Size = UDim2.fromOffset(S, S)
-        end
-        local Man = Instance.new("Frame")
-        Man.BackgroundTransparency = 1
-        Man.Size = UDim2.fromOffset(44, 64)
-        Man.AnchorPoint = Vector2.new(0.5, 1)
-        Man.Parent = Decor
-        local ManScale = Instance.new("UIScale"); ManScale.Parent = Man
-        do
-            local White, Black = Color3.fromRGB(248,250,255), Color3.fromRGB(25,25,30)
-            local Base = Fr(Man, 34, 34, White, "full"); Base.Position = UDim2.fromOffset(5, 30)
-            local Mid = Fr(Man, 26, 26, White, "full"); Mid.Position = UDim2.fromOffset(9, 14)
-            local Head = Fr(Man, 20, 20, White, "full"); Head.Position = UDim2.fromOffset(12, 0)
-            local Hat = Fr(Man, 14, 9, Black, 2); Hat.Position = UDim2.fromOffset(15, -8)
-            local Brim = Fr(Man, 22, 3, Black, 1); Brim.Position = UDim2.fromOffset(11, -1)
-            local E1 = Fr(Man, 3, 3, Black, "full"); E1.Position = UDim2.fromOffset(16, 7)
-            local E2 = Fr(Man, 3, 3, Black, "full"); E2.Position = UDim2.fromOffset(23, 7)
-            local Nose = Fr(Man, 9, 3, Color3.fromRGB(255,140,30), 1); Nose.Position = UDim2.fromOffset(20, 11)
-            for I = 0, 2 do local B = Fr(Man, 3, 3, Black, "full"); B.Position = UDim2.fromOffset(21, 20+I*7) end
-            local A1 = Fr(Man, 14, 2, Color3.fromRGB(110,70,40), 1); A1.Position = UDim2.fromOffset(-3, 22); A1.Rotation = -25
-            local A2 = Fr(Man, 14, 2, Color3.fromRGB(110,70,40), 1); A2.Position = UDim2.fromOffset(33, 22); A2.Rotation = 25
-        end
-        local ManFall, ManFallen = 0, false
-        Library.SnowmanRestore = function() ManFallen, ManFall = false, 0 end
+        local Box = Instance.new("Folder")
+        Box.Parent = Decor
+        local Bank = Instance.new("Frame")
+        Bank.Name = "Snowbank"
+        Bank.BackgroundTransparency = 1
+        Bank.Size = UDim2.fromOffset(0, 0)
+        Bank.ZIndex = 2
+        Bank.Parent = Box
 
-        -- Santa and his sleigh only fly on the real 25th of December.
-        local Sleigh = Instance.new("TextLabel")
-        Sleigh.BackgroundTransparency = 1
-        Sleigh.Text = "🦌🦌🛷"
-        Sleigh.TextSize = 46
-        Sleigh.Size = UDim2.fromOffset(190, 56)
-        Sleigh.AnchorPoint = Vector2.new(0.5, 1)
-        Sleigh.Visible = false
-        Sleigh.Parent = Decor
-        local Flight
-        local NextSanta = os.clock() + 20 + math.random()*100
+        local CW, STEP = 3, 3 -- column width, columns per crest puff
+        local Seed = math.random() * 1000
+        local Cols, Puffs = {}, {}
+        local Balls, Bits, Flakes = {}, {}, {}
+        local Connections = {}
 
-        function Obj.Update(D, G)
-            local Top, Sc = G.T, G.Scale
-            local N = math.max(1, math.floor((G.R-G.L)/CW))
-            while #Cols < N do
-                local Gui = Fr(Box, CW+2, 1, Color3.fromRGB(246,250,255), 3)
-                Cols[#Cols+1] = {h=2+math.random()*5, Gui=Gui}
+        local function Target(I, N, G)
+            local X = I * CW
+            local Drift = math.noise(X / 150, Seed) * 6 + math.noise(X / 46, Seed + 9) * 3 + math.noise(X / 13, Seed + 21) * 1.2
+            local In = math.min(X, (N - I) * CW)
+            return math.max(2, 11 + Drift) * G.Scale * (0.12 + 0.88 * Smooth(In / math.max(G.Radius * 1.7, 14)))
+        end
+        local function HeightAt(X, G)
+            local Col = Cols[math.clamp(math.floor((X - G.L) / CW) + 1, 1, math.max(#Cols, 1))]
+            return Col and Col.H or 0
+        end
+        local function Crest(X, G) return Edge(X, G) - HeightAt(X, G) end
+        local function Dig(X, Reach, Amount, G)
+            local Taken = 0
+            for I = math.max(1, math.floor((X - Reach - G.L) / CW)), math.min(#Cols, math.ceil((X + Reach - G.L) / CW) + 1) do
+                local Off = math.abs(G.L + (I - 0.5) * CW - X) / Reach
+                if Off < 1 then
+                    local Cut = math.min(Cols[I].H, Amount * (1 - Off * Off))
+                    Cols[I].H -= Cut
+                    Taken += Cut
+                end
             end
-            while #Cols > N do Cols[#Cols].Gui:Destroy(); Cols[#Cols] = nil end
-            local Info = G.Info
-            local Standing = Info and Info.Visible and Info.Ground and math.abs(Info.FeetY-Top) < 12
-            local function Clear(CX, Reach, Rate)
-                for I, Col in ipairs(Cols) do
-                    local X = G.L + (I-0.5)*CW
-                    if math.abs(X-CX) < Reach and Col.h > 0.4 then
-                        Col.h = math.max(0, Col.h - Rate*D)
-                        if math.random() < 0.08 then
-                            for _, Fl in ipairs(Flakes) do
-                                if Fl.Y < Top-300 or Fl.Y == -9999 then
-                                    Fl.X, Fl.Y, Fl.Thrown = X, Top-Col.h-2, true
-                                    Fl.VX, Fl.VY = (math.random()-0.5)*140, -(60+math.random()*90)
-                                    break
-                                end
-                            end
-                        end
+            return Taken
+        end
+
+        -- Loose snow kicked up by the mascot, the sleigh and breaking snowballs
+        for I = 1, 70 do
+            local Gui = Sprite("clump" .. I % 4, Box, 6)
+            Gui.Visible = false
+            Bits[I] = { Gui = Gui, Life = 0 }
+        end
+        local function Spray(X, Y, Count, Power, Size, VX, VY)
+            for _, Bit in Bits do
+                if Count <= 0 then break end
+                if Bit.Life <= 0 then
+                    Count -= 1
+                    local Angle, Speed = Rand(0, math.pi * 2), Rand(0.2, 1) * Power
+                    local Out = math.sqrt(math.random()) * Size
+                    Bit.X, Bit.Y = X + math.cos(Angle) * Out, Y + math.sin(Angle) * Out
+                    Bit.VX, Bit.VY = math.cos(Angle) * Speed + (VX or 0), math.sin(Angle) * Speed - Power * 0.5 + (VY or 0)
+                    Bit.Life, Bit.S, Bit.Spin = Rand(0.5, 1.3), Rand(3, 5) + Size * Rand(0.05, 0.4), Rand(-300, 300)
+                end
+            end
+        end
+
+        for I = 1, 64 do
+            local Depth = (I % 4) / 3 -- 0 far, 1 near
+            local Gui = Sprite(if I % 4 == 3 then "clump" .. I // 4 % 4 else "glow", Box, 1)
+            Flakes[I] = { Gui = Gui, Depth = Depth, Phase = Rand(0, 6.28), Y = nil }
+        end
+        local function ResetFlake(F, G, Initial)
+            F.X, F.Y = Rand(G.L - 30, G.R + 30), G.T - Rand(Initial and 0 or 170, 250) * G.Scale
+            F.Born, F.V = F.Y, (24 + 38 * F.Depth) * Rand(0.8, 1.2)
+            F.S = if F.Depth == 1 then Rand(4, 6.5) else Rand(3, 5) + F.Depth * 2
+        end
+
+        -- Snowman
+        local Man = Sprite("snowman", Box, 3)
+        local Fallen
+        local function Topple(Dir)
+            if not Fallen then Fallen = { T = 0, Dir = Dir } end
+        end
+        Library.SnowmanRestore = function() Fallen = nil end
+        local ManW, ManH = 66, 93
+
+        -- Snowballs
+        local function RemoveBall(Ball)
+            local Index = table.find(Balls, Ball)
+            if Index then table.remove(Balls, Index) end
+            Ball.Gui:Destroy()
+        end
+        local function Burst(Ball, G)
+            local R = Ball.D / 2
+            Spray(Ball.X, Ball.Y, math.clamp(math.floor(R * 1.1), 8, 40), 90 + R * 5, R * 0.7, Ball.VX * 0.25, Ball.VY * 0.15)
+            -- The snow it was made of lands back on the bank
+            if math.abs(Ball.Y + R - G.T) < R + 30 then
+                for I, Col in Cols do
+                    local Off = math.abs(G.L + I * CW - Ball.X) / (R * 1.8)
+                    if Off < 1 then Col.H = math.min(Col.H + R * 0.35 * (1 - Off), 26 * G.Scale) end
+                end
+            end
+            RemoveBall(Ball)
+        end
+        local function NewBall(X, D, G)
+            if #Balls >= 6 then return nil end
+            local Hit = Instance.new("TextButton")
+            Hit.Name = "Snowball"
+            Hit.Text = ""
+            Hit.AutoButtonColor = false
+            Hit.BackgroundTransparency = 1
+            Hit.AnchorPoint = Vector2.new(0.5, 0.5)
+            Hit.ZIndex = 5
+            Hit.Parent = Box
+            local Shape = Sprite("ball", Hit, 5)
+            Shape.Size, Shape.Position = UDim2.fromScale(1, 1), UDim2.fromScale(0.5, 0.5)
+            if Shape:IsA("ImageLabel") then
+                -- The texture rolls, the shading stays put
+                local Shade = Sprite("shade", Hit, 6)
+                Shade.Size, Shade.Position = Shape.Size, Shape.Position
+            end
+
+            local Ball = { Gui = Hit, Shape = Shape, X = X, Y = Crest(X, G) - D / 2, VX = 0, VY = 0, D = D, Rot = Rand(0, 360), Idle = 0, Rest = true }
+            table.insert(Balls, Ball)
+            Hit.InputBegan:Connect(function(Input)
+                if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
+                    Ball.Drag, Ball.Samples, Ball.Owned, Ball.Front = Input, {}, false, false
+                end
+            end)
+            return Ball
+        end
+        table.insert(Connections, UserInputService.InputEnded:Connect(function(Input)
+            for _, Ball in Balls do
+                if Ball.Drag and (Input == Ball.Drag or Input.UserInputType == Enum.UserInputType.MouseButton1) then
+                    local First, Last = Ball.Samples[1], Ball.Samples[#Ball.Samples]
+                    Ball.Drag, Ball.Rest = nil, false
+                    if First and Last.T - First.T > 0.01 then
+                        local V = (Last.P - First.P) / (Last.T - First.T)
+                        if V.Magnitude > 2000 then V = V.Unit * 2000 end
+                        Ball.VX, Ball.VY = V.X, V.Y
+                        -- Hurled downwards it flies in front of the window instead of landing on top
+                        Ball.Front = V.Y > 300
                     end
                 end
             end
-            if Standing then Clear(Info.X, Info.RX*0.9, 55) end
-            for I, Col in ipairs(Cols) do
-                Col.h = math.min(HMAX*Sc, Col.h + 1.0*D*Sc)
-                local X = G.L + (I-1)*CW
-                Col.Gui.Size = UDim2.fromOffset(CW+2, math.max(0.1, Col.h))
-                Pos(Col.Gui, X, Top-Col.h+1, G.Root)
-                Col.Gui.Visible = Col.h > 0.3
+        end))
+        local function Roll(Ball, ToX, Growth, G)
+            local DX = ToX - Ball.X
+            if DX == 0 then return end
+            Ball.X = math.clamp(ToX, G.L + 4, G.R - 4)
+            Ball.Rot += DX / (Ball.D / 2) * 57.3
+            local Taken = Dig(Ball.X, math.max(6, Ball.D * 0.45), math.abs(DX) * 0.06, G)
+            Ball.D += math.min(math.abs(DX) * 0.045 * Growth, Taken * 0.5 * Growth) * G.Scale
+            Ball.Idle = 0
+        end
+
+        local Rolled, MascotBall, MascotStill, NextMascotBall = 0, nil, 0, 0
+
+        -- Santa and his sleigh only fly on the real 25th of December
+        local Sleigh = Sprite("sleigh", Box, 7)
+        Sleigh.Visible = false
+        local Flight
+        local NextSanta = os.clock() + Rand(20, 120)
+
+        function Obj.Update(D, G)
+            local Sc, Info = G.Scale, G.Info
+            local Breeze = math.noise(G.Now * 0.13, Seed) * 34
+
+            -- Bank
+            local N = math.max(8, math.floor((G.R - G.L) / CW))
+            while #Cols < N do
+                local Gui = Instance.new("Frame")
+                Gui.BorderSizePixel = 0
+                Gui.BackgroundColor3 = White
+                local Shade = Instance.new("UIGradient")
+                Shade.Rotation = 90
+                Shade.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, Color3.fromRGB(251, 253, 255)),
+                    ColorSequenceKeypoint.new(0.55, Color3.fromRGB(236, 243, 252)),
+                    ColorSequenceKeypoint.new(1, Color3.fromRGB(178, 198, 224)),
+                })
+                Shade.Parent = Gui
+                Gui.Parent = Bank
+                table.insert(Cols, { Gui = Gui, H = Target(#Cols + 1, N, G) })
             end
-            for _, Fl in ipairs(Flakes) do
-                if Fl.Y == -9999 then Respawn(Fl, Top, G.L, G.R, true) end
-                Fl.Y = Fl.Y + Fl.VY*D
-                Fl.X = Fl.X + (Fl.VX + math.sin(Fl.Y*0.05+Fl.Spin)*12)*D
-                if Fl.Thrown then Fl.VY = Fl.VY + 260*D end
-                local Idx = math.floor((Fl.X-G.L)/CW)+1
-                local Col = Cols[Idx]
-                if Col and Fl.VY > 0 and Fl.Y >= Top-Col.h then
-                    Col.h = math.min(HMAX*Sc, Col.h+0.5)
-                    Respawn(Fl, Top, G.L, G.R, false)
-                elseif Fl.Y > Top+260 or Fl.X < G.L-60 or Fl.X > G.R+60 then
-                    Respawn(Fl, Top, G.L, G.R, false)
+            while #Cols > N do table.remove(Cols).Gui:Destroy() end
+            while #Puffs < math.floor(N / STEP) do
+                local Under = Sprite("clump" .. math.random(0, 3), Bank, 2)
+                Tint(Under, Color3.fromRGB(214, 226, 243), 0)
+                table.insert(Puffs, { Gui = Sprite("clump" .. math.random(0, 3), Bank, 3), Under = Under, U = Rand(0.55, 1), S = Rand(0.8, 1.25), Rot = Rand(-16, 16) })
+            end
+            while #Puffs > math.floor(N / STEP) do
+                local Puff = table.remove(Puffs)
+                Puff.Gui:Destroy()
+                Puff.Under:Destroy()
+            end
+
+            local Standing = Info and Info.Visible and Info.Ground and math.abs(Info.FeetY - G.T) < 14
+                and Info.X > G.L - 6 and Info.X < G.R + 6
+            if Standing and Info.Moving then
+                if Dig(Info.X + Info.Dir * Info.RX * 0.4, Info.RX * 0.8, 30 * D, G) > 1.5 and math.random() < D * 16 then
+                    Spray(Info.X + Info.Dir * Info.RX * 0.5, Info.FeetY - 4, 1, 60, 3, Info.Dir * 70)
                 end
-                Pos(Fl.Gui, Fl.X, Fl.Y, G.Root)
             end
-            -- Snowman in the top-left corner; walking into him knocks him off until the window is reopened.
-            ManScale.Scale = Sc
-            local MX = G.L + 46*Sc
-            if not ManFallen and Standing and Info.Moving and math.abs(Info.X-MX) < Info.RX+12*Sc then
-                ManFallen, ManFall = true, 0
+
+            Put(Bank, G.L, G.T, G)
+            local Before = Cols[1].H
+            for I, Col in Cols do
+                -- Steep walls slump, dug out parts slowly fill up again
+                local After = Cols[I + 1] and Cols[I + 1].H or Col.H
+                local Mine = Col.H
+                Col.H += ((Before + After) / 2 - Mine) * math.min(1, 5 * D)
+                Before = Mine
+                local Want = Target(I, N, G)
+                Col.H += math.clamp(Want - Col.H, -1.5 * D, 0.4 * D * Sc)
+
+                local X = (I - 0.5) * CW
+                local Y = Edge(G.L + X, G) - G.T
+                local Lip = (1 + math.noise(X / 21, Seed + 40) * 1.6) * Sc
+                local TopY, BottomY = math.round(Y - Col.H), math.round(Y + Lip)
+                if Col.Top ~= TopY or Col.Bottom ~= BottomY then
+                    Col.Top, Col.Bottom = TopY, BottomY
+                    Col.Gui.Visible = Col.H > 0.8
+                    Col.Gui.Position = UDim2.fromOffset((I - 1) * CW, TopY)
+                    Col.Gui.Size = UDim2.fromOffset(CW, math.max(1, BottomY - TopY))
+                end
             end
-            if ManFallen then ManFall = ManFall + D end
-            Man.Visible = not (ManFallen and ManFall > 1.1)
-            Man.Rotation = ManFallen and math.min(100, ManFall*160) or 0
-            Man.Position = UDim2.fromOffset(MX-G.Root.X + (ManFallen and ManFall*60 or 0), Top+2-G.Root.Y + (ManFallen and 300*ManFall*ManFall or 0))
-            -- Santa
+            for I, Puff in Puffs do
+                local Index = (I - 1) * STEP + 2
+                local Col = Cols[Index]
+                local Full = math.clamp(Col.H / (6 * Sc), 0, 1)
+                local W = math.round(20 * Sc * Puff.S * (0.4 + 0.6 * Full))
+                local Tall = math.round(W * 0.6)
+                -- Tilt with the slope so the crest reads as one surface
+                local A, B = Cols[math.max(1, Index - 3)], Cols[math.min(N, Index + 3)]
+                local Slope = math.deg(math.atan2(B.Top - A.Top, 6 * CW))
+                local Y = Col.Top + math.round(Tall * 0.3)
+                if Puff.Y ~= Y or Puff.W ~= W then
+                    Puff.Y, Puff.W = Y, W
+                    Puff.Gui.Visible = Full > 0.15
+                    Puff.Gui.Size = UDim2.fromOffset(W, Tall)
+                    Puff.Gui.Position = UDim2.fromOffset(math.round((Index - 0.5) * CW), Y)
+                    Puff.Gui.Rotation = Puff.Rot + Slope
+                    -- A second, shaded row hides the straight underside
+                    local Low = math.round(W * Puff.U)
+                    Puff.Under.Visible = Full > 0.15
+                    Puff.Under.Size = UDim2.fromOffset(Low, math.round(Low * 0.6))
+                    Puff.Under.Position = UDim2.fromOffset(math.round((Index + 0.5) * CW), Col.Bottom - math.round(Low * 0.16))
+                    Puff.Under.Rotation = Puff.Rot * 2 + Slope
+                end
+            end
+
+            -- Flakes
+            for _, F in Flakes do
+                if not F.Y then ResetFlake(F, G, true) end
+                F.Y += F.V * D
+                F.X += (Breeze * (0.4 + F.Depth) + math.sin(G.Now * 1.3 + F.Phase) * 14) * D
+                local Over = F.X > G.L + 2 and F.X < G.R - 2
+                if Over and F.Y >= Crest(F.X, G) then
+                    local Col = Cols[math.clamp(math.floor((F.X - G.L) / CW) + 1, 1, N)]
+                    Col.H += 0.35
+                    ResetFlake(F, G)
+                elseif F.Y > G.T + 40 then
+                    ResetFlake(F, G)
+                end
+                local Fade = math.clamp((F.Y - F.Born) / 40, 0, 1) * (if F.Y > G.T then 1 - (F.Y - G.T) / 40 else 1)
+                F.Gui.Size = UDim2.fromOffset(math.round(F.S * Sc), math.round(F.S * Sc))
+                Tint(F.Gui, White, 1 - Fade * (0.45 + 0.5 * F.Depth))
+                Put(F.Gui, F.X, F.Y, G)
+            end
+
+            -- Snowman: walking into him or hitting him with a snowball knocks him off until the window reopens
+            local ManX = G.L + 58 * Sc
+            if not Fallen and Standing and Info.Moving and math.abs(Info.X - ManX) < Info.RX + 12 * Sc then Topple(Info.Dir) end
+            local T = 0
+            if Fallen then
+                Fallen.T += D
+                T = Fallen.T
+            end
+            Man.Visible = T < 1.6
+            Man.Size = UDim2.fromOffset(ManW * Sc, ManH * Sc)
+            Man.Rotation = Fallen and Fallen.Dir * math.min(200, T * 190) or 0
+            Put(Man, ManX + (Fallen and Fallen.Dir * T * 120 or 0),
+                Edge(ManX, G) - 6 * Sc - ManH * Sc * 0.47 + (Fallen and 620 * T * T - 160 * T or 0), G)
+
+            -- Rolling a snowball with the cursor
+            local P, Step = G.Pointer, G.PointerDelta
+            local Held = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+            local MaxD = ManH * Sc * 1.06
+            local OnBank = P.X > G.L + 4 and P.X < G.R - 4 and P.Y > Crest(P.X, G) - 12 * Sc and P.Y < Edge(P.X, G) + 5
+            if not Held and math.abs(Step.X) > 0.4 and math.abs(Step.X) < 160 then
+                local Mine
+                for _, Ball in Balls do
+                    local Inside = (P - Vector2.new(Ball.X, Ball.Y)).Magnitude < Ball.D / 2
+                    if Ball.Rest and not Ball.Owned and (Inside or (OnBank and math.abs(Ball.X - P.X) < Ball.D / 2 + 26 * Sc)) then Mine = Ball end
+                end
+                if Mine then
+                    Roll(Mine, Mine.X + (P.X - Mine.X) * math.min(1, 14 * D), 1, G)
+                elseif OnBank and HeightAt(P.X, G) > 3 * Sc then
+                    Rolled += math.abs(Step.X)
+                    Dig(P.X, 7 * Sc, math.abs(Step.X) * 0.03, G)
+                    if Rolled > 90 then
+                        Rolled = 0
+                        NewBall(P.X, 9 * Sc, G)
+                    end
+                end
+            elseif not OnBank then
+                Rolled = 0
+            end
+
+            -- The mascot rolls his own while he walks along the snow, then tosses it
+            if MascotBall and (not table.find(Balls, MascotBall) or not MascotBall.Owned) then MascotBall = nil end
+            if Standing and Info.Moving then
+                MascotStill = 0
+                if not MascotBall and G.Now > NextMascotBall then
+                    NextMascotBall = G.Now + Rand(12, 30)
+                    MascotBall = NewBall(Info.X + Info.Dir * Info.RX, 10 * Sc, G)
+                    if MascotBall then MascotBall.Owned = true end
+                elseif MascotBall then
+                    Roll(MascotBall, Info.X + Info.Dir * (Info.RX * 0.8 + MascotBall.D / 2), 2.2, G)
+                end
+            elseif MascotBall then
+                MascotStill += D
+                if MascotStill > 0.35 or not Standing then
+                    local Ball = MascotBall
+                    MascotBall = nil
+                    Ball.Owned, Ball.Rest, Ball.Safe = false, false, G.Now + 1.2
+                    if math.random() < 0.5 and Standing then
+                        -- A lob aimed at the cursor
+                        local Time = 0.75
+                        Ball.VX = math.clamp((P.X - Ball.X) / Time, -900, 900)
+                        Ball.VY = math.clamp((P.Y - Ball.Y) / Time - 450 * Time, -1100, 200)
+                    else
+                        Ball.VX, Ball.VY = Info.Dir * Rand(160, 380), -Rand(200, 380)
+                    end
+                end
+            end
+
+            for Index = #Balls, 1, -1 do
+                local Ball = Balls[Index]
+                local R = Ball.D / 2
+                local Speed = math.sqrt(Ball.VX ^ 2 + Ball.VY ^ 2)
+                local Gone = false
+                if Ball.Drag then
+                    table.insert(Ball.Samples, { P = P, T = G.Now })
+                    while #Ball.Samples > 2 and G.Now - Ball.Samples[1].T > 0.09 do table.remove(Ball.Samples, 1) end
+                    Ball.X += (P.X - Ball.X) * (1 - math.exp(-30 * D))
+                    Ball.Y += (P.Y - Ball.Y) * (1 - math.exp(-30 * D))
+                    Ball.VX, Ball.VY, Ball.Idle, Ball.Rest = 0, 0, 0, false
+                elseif Ball.Rest then
+                    Ball.X += G.Moved.X
+                    Ball.Y = Crest(Ball.X, G) - R + math.min(R * 0.25, 3 * Sc)
+                    Ball.VX, Ball.VY = 0, 0
+                    if not Ball.Owned then Ball.Idle += D end
+                else
+                    local OldBottom = Ball.Y + R
+                    Ball.VY += 900 * D
+                    Ball.X += Ball.VX * D
+                    Ball.Y += Ball.VY * D
+                    Ball.Rot += Ball.VX / R * D * 57.3
+                    Ball.Idle += D
+
+                    local Over = Ball.X > G.L and Ball.X < G.R and not Ball.Front
+                    local Ground = Over and Crest(Ball.X, G) or math.huge
+                    if Ball.VY > 0 and OldBottom <= Ground + 8 and Ball.Y + R >= Ground then
+                        Ball.Y = Ground - R
+                        if Ball.VY > 950 then
+                            Gone = true
+                        elseif Ball.VY > 160 then
+                            Spray(Ball.X, Ground, 5, 70, R * 0.5)
+                            Ball.VY *= -0.22
+                        else
+                            Ball.VY = 0
+                            Ball.VX *= math.exp(-2.6 * D)
+                            if math.abs(Ball.VX) < 14 then Ball.Rest = true end
+                        end
+                    end
+                    if Ball.X < G.Screen.L + R or Ball.X > G.Screen.R - R then
+                        Ball.X = math.clamp(Ball.X, G.Screen.L + R, G.Screen.R - R)
+                        Gone = Gone or Speed > 500
+                        Ball.VX *= -0.3
+                    end
+                    if Ball.Y + R > G.Screen.B then
+                        Ball.Y = G.Screen.B - R
+                        Gone = Gone or Ball.VY > 520
+                        Ball.VY = if Ball.VY > 120 then -Ball.VY * 0.2 else 0
+                        Ball.VX *= math.exp(-3 * D)
+                    end
+
+                    if Info and Info.Visible and Speed > 150 and G.Now > (Ball.Safe or 0) then
+                        local EX, EY = (Ball.X - Info.X) / (Info.RX + R), (Ball.Y - (Info.FeetY - Info.RY)) / (Info.RY + R)
+                        if EX * EX + EY * EY < 1 and Library.MascotApi then
+                            Library.MascotApi.Hit(Vector2.new(Ball.VX, Ball.VY), math.clamp(Ball.D / (40 * Sc), 0.5, 1.6))
+                            Gone = true
+                        end
+                    end
+                    if not Fallen and Speed > 200 and math.abs(Ball.X - ManX) < R + 22 * Sc and Ball.Y + R > G.T - ManH * Sc and Ball.Y < G.T then
+                        Topple(Ball.VX < 0 and -1 or 1)
+                        Gone = true
+                    end
+                end
+                if Ball.Idle > 45 then Ball.D -= 5 * D end
+
+                if Gone or Ball.D > MaxD then
+                    Burst(Ball, G)
+                elseif Ball.D < 6 then
+                    RemoveBall(Ball)
+                else
+                    Ball.Gui.Size = UDim2.fromOffset(math.round(Ball.D), math.round(Ball.D))
+                    Ball.Shape.Rotation = Ball.Rot % 360
+                    Put(Ball.Gui, Ball.X, Ball.Y, G)
+                end
+            end
+
+            for _, Bit in Bits do
+                if Bit.Life > 0 then
+                    Bit.Life -= D
+                    Bit.VY += 700 * D
+                    Bit.X += Bit.VX * D
+                    Bit.Y += Bit.VY * D
+                    local Landed = Bit.VY > 0 and Bit.X > G.L and Bit.X < G.R and Bit.Y > Crest(Bit.X, G) and Bit.Y < G.T + 14
+                    if Landed then Bit.Life = 0 end
+                    Bit.Gui.Visible = Bit.Life > 0
+                    Bit.Gui.Size = UDim2.fromOffset(math.round(Bit.S * Sc), math.round(Bit.S * Sc * 0.8))
+                    Bit.Gui.Rotation = Bit.Spin * Bit.Life
+                    Tint(Bit.Gui, White, 1 - math.clamp(Bit.Life * 3, 0, 1))
+                    Put(Bit.Gui, Bit.X, Bit.Y, G)
+                end
+            end
+
             if Santa then
-                local Now = G.Now
-                if not Flight and Now >= NextSanta then
+                if not Flight and G.Now >= NextSanta then
                     local Dir = math.random() < 0.5 and 1 or -1
-                    Flight = {Dir=Dir, X=Dir == 1 and G.Screen.L-140 or G.Screen.R+140, T=0}
-                    NextSanta = Now + 300 + math.random()*120
+                    Flight = { Dir = Dir, X = Dir == 1 and G.Screen.L - 180 or G.Screen.R + 180, T = 0 }
+                    NextSanta = G.Now + Rand(300, 420)
+                    Sleigh.Visible = true
+                    if Sleigh:IsA("ImageLabel") and Dir == -1 then
+                        Sleigh.ImageRectOffset = Vector2.new(400, 250)
+                        Sleigh.ImageRectSize = Vector2.new(-400, 136)
+                    elseif Sleigh:IsA("ImageLabel") then
+                        Sleigh.ImageRectOffset = Vector2.new(0, 250)
+                        Sleigh.ImageRectSize = Vector2.new(400, 136)
+                    end
                 end
                 if Flight then
-                    Flight.T = Flight.T + D
-                    Flight.X = Flight.X + Flight.Dir*((G.Screen.R-G.Screen.L)+280)/6*D
-                    Sleigh.Visible = true
-                    Sleigh.Text = Flight.Dir == 1 and "🦌🦌🛷" or "🛷🦌🦌"
-                    Sleigh.TextSize = math.floor(46*Sc)
-                    Pos(Sleigh, Flight.X, Top-40*Sc+math.sin(Flight.T*3)*6, G.Root)
-                    Clear(Flight.X, 110*Sc, 140)
-                    if (Flight.Dir == 1 and Flight.X > G.Screen.R+160) or (Flight.Dir == -1 and Flight.X < G.Screen.L-160) then
+                    Flight.T += D
+                    Flight.X += Flight.Dir * (G.Screen.R - G.Screen.L + 360) / 7 * D
+                    local Y = G.T - 46 * Sc + math.sin(Flight.T * 2.4) * 8 * Sc
+                    Sleigh.Size = UDim2.fromOffset(280 * Sc, 95 * Sc)
+                    Sleigh.Rotation = math.cos(Flight.T * 2.4) * 3 * Flight.Dir
+                    Put(Sleigh, Flight.X, Y, G)
+                    local Tail = Flight.X - Flight.Dir * 60 * Sc
+                    if Tail > G.L and Tail < G.R and Dig(Tail, 70 * Sc, 160 * D, G) > 4 then
+                        Spray(Tail, G.T - 6, 2, 150, 8, Flight.Dir * 130)
+                    end
+                    if Flight.X < G.Screen.L - 200 or Flight.X > G.Screen.R + 200 then
                         Flight = nil
                         Sleigh.Visible = false
                     end
                 end
             end
         end
-        function Obj.Destroy() Box:Destroy(); Man:Destroy(); Sleigh:Destroy() end
+        function Obj.Destroy()
+            for _, Connection in Connections do Connection:Disconnect() end
+            Box:Destroy()
+        end
         return Obj
     end
 
-    local function Halloween(G)
-        local Box = Instance.new("Folder"); Box.Parent = Decor
-        local Obj, Piles = {}, {}
-        local Palette = {Color3.fromRGB(230,110,30), Color3.fromRGB(190,75,25), Color3.fromRGB(220,170,40), Color3.fromRGB(140,70,30)}
-        local Leaves = MakeFall(Box, 16, function(I)
-            local F = Fr(Box, 8, 5, Palette[I%#Palette+1], 2)
-            F.AnchorPoint = Vector2.new(0.5, 0.5)
-            return F
-        end)
-        local Decos = {}
-        local Spots = {0.1, 0.34, 0.62, 0.9}
-        local Scale = Instance.new("UIScale")
-        for I, Fr0 in ipairs(Spots) do
-            local Holder = Instance.new("Frame")
-            Holder.BackgroundTransparency = 1
-            Holder.Size = UDim2.fromOffset(30, 28)
-            Holder.AnchorPoint = Vector2.new(0.5, 1)
-            Holder.Parent = Box
-            local Sc = Instance.new("UIScale"); Sc.Parent = Holder
-            if I % 2 == 0 then
-                local L = Instance.new("TextLabel")
-                L.BackgroundTransparency = 1; L.Text = "🎃"; L.TextSize = 26; L.Size = UDim2.fromOffset(30, 28); L.Parent = Holder
-            else
-                local Body = Fr(Holder, 26, 20, Color3.fromRGB(235,120,25), 9); Body.Position = UDim2.fromOffset(2, 8)
-                local Rib = Fr(Holder, 3, 18, Color3.fromRGB(190,85,15), 2); Rib.Position = UDim2.fromOffset(13, 9)
-                local Stem = Fr(Holder, 4, 7, Color3.fromRGB(70,110,40), 1); Stem.Position = UDim2.fromOffset(13, 2)
-            end
-            Decos[I] = {Holder=Holder, Scale=Sc, Frac=Fr0 + (math.random()-0.5)*0.05}
-        end
-        local function Respawn(Lf, Top, L, R, Initial)
-            Lf.X = L + math.random()*(R-L)
-            Lf.Y = Top - 20 - math.random()*(Initial and 220 or 50)
-            Lf.VX, Lf.VY, Lf.Thrown = (math.random()-0.5)*30, 26+math.random()*24, false
-        end
-        function Obj.Update(D, G)
-            local Top, Sc = G.T, G.Scale
-            local Info = G.Info
-            local Standing = Info and Info.Visible and Info.Ground and math.abs(Info.FeetY-Top) < 12
-            for _, Dc in ipairs(Decos) do
-                Dc.Scale.Scale = Sc
-                Pos(Dc.Holder, G.L+(G.R-G.L)*Dc.Frac, Top+1, G.Root)
-            end
-            for _, Lf in ipairs(Leaves) do
-                if Lf.Y == -9999 then Respawn(Lf, Top, G.L, G.R, true) end
-                Lf.Y = Lf.Y + Lf.VY*D
-                Lf.X = Lf.X + (Lf.VX + math.sin(Lf.Y*0.06+Lf.Spin)*26)*D
-                if Lf.Thrown then Lf.VY = Lf.VY + 220*D end
-                Lf.Rot = Lf.Rot + Lf.Spin*D
-                if Lf.VY > 0 and Lf.Y >= Top-2 and Lf.X > G.L and Lf.X < G.R then
-                    local Best, BD
-                    for _, P in ipairs(Piles) do
-                        local Dd = math.abs(P.X-Lf.X)
-                        if Dd < 38 and (not BD or Dd < BD) then Best, BD = P, Dd end
-                    end
-                    if Best then
-                        Best.N = Best.N + 0.12
-                    elseif #Piles < 7 then
-                        local Gui = Fr(Box, 20, 6, Palette[math.random(#Palette)], "full")
-                        Piles[#Piles+1] = {X=Lf.X, N=0.5, Gui=Gui}
-                    else
-                        Piles[math.random(#Piles)].N = Piles[math.random(#Piles)].N + 0.12
-                    end
-                    Respawn(Lf, Top, G.L, G.R, false)
-                elseif Lf.Y > Top+260 or Lf.X < G.L-60 or Lf.X > G.R+60 then
-                    Respawn(Lf, Top, G.L, G.R, false)
+    -- ------------------------------------------------------------------
+    -- Autumn: leaves that pile up and can be pushed around
+    -- ------------------------------------------------------------------
+    local function Leaves(Box)
+        local CELL, MAX = 6, 90
+        local List, Settled, Pile, Centres = {}, {}, {}, {}
+        local NextLeaf, NextStack = 0, 0
+        for I = 1, 5 do Centres[I] = { X = Rand(0.05, 0.95), W = Rand(16, 60) } end
+
+        local function PileAt(X, G) return Pile[math.floor((X - G.L) / CELL)] or 0 end
+        local function Stack(G)
+            table.clear(Pile)
+            for _, Leaf in Settled do
+                local C = math.floor((Leaf.X - G.L) / CELL)
+                Leaf.Rest = Pile[C] or 0
+                for I = -2, 2 do
+                    Pile[C + I] = (Pile[C + I] or 0) + (3 - math.abs(I)) * 1.1 * G.Scale
                 end
-                Lf.Gui.Rotation = Lf.Rot
-                Pos(Lf.Gui, Lf.X, Lf.Y, G.Root)
             end
-            for I = #Piles, 1, -1 do
-                local P = Piles[I]
-                if Standing and math.abs(Info.X-P.X) < Info.RX then
-                    P.N = P.N - 6*D
-                    if math.random() < 0.1 then
-                        for _, Lf in ipairs(Leaves) do
-                            if Lf.Y < Top-300 or Lf.Y == -9999 then
-                                Lf.X, Lf.Y, Lf.Thrown = P.X, Top-6, true
-                                Lf.VX, Lf.VY = (math.random()-0.5)*160, -(60+math.random()*80)
-                                break
+        end
+        local function Add(G, OnGround)
+            local Centre = Centres[math.random(#Centres)]
+            local X = if math.random() < 0.6 then G.L + (G.R - G.L) * Centre.X + (Rand(-1, 1) + Rand(-1, 1)) * Centre.W * 0.5 * G.Scale else Rand(G.L, G.R)
+            X = math.clamp(X, G.L + 6, G.R - 6)
+            local Leaf = {
+                Gui = Sprite("leaf" .. math.random(1, 6), Box, math.random(3, 6)),
+                X = X, Y = OnGround and G.T or G.T - Rand(150, 240) * G.Scale, VX = 0, VY = 20, Rot = Rand(0, 360), Spin = Rand(-120, 120),
+                Phase = Rand(0, 6.28), S = Rand(19, 27), Age = 0, Fade = OnGround and 1 or 0,
+            }
+            table.insert(List, Leaf)
+            if OnGround then
+                Leaf.Down = true
+                table.insert(Settled, Leaf)
+            end
+        end
+
+        return function(D, G)
+            local Sc, Info = G.Scale, G.Info
+            if #List == 0 then
+                for _ = 1, 26 do Add(G, true) end
+                Stack(G)
+            end
+            NextLeaf -= D
+            if NextLeaf <= 0 and #List < MAX then
+                NextLeaf = Rand(0.35, 1.1)
+                Add(G)
+            end
+
+            -- Everything that can shove a leaf: cursor, mascot, his ball
+            local Pushers = {}
+            local PV = G.PointerDelta / math.max(D, 1 / 240)
+            if PV.Magnitude > 60 then table.insert(Pushers, { X = G.Pointer.X, Y = G.Pointer.Y, RX = 20 * Sc, RY = 20 * Sc, VX = PV.X, VY = PV.Y }) end
+            if Info and Info.Visible then
+                local V = if Info.Moving then Vector2.new(Info.Dir * 170, -40) else Info.Velocity
+                if V.Magnitude > 60 then table.insert(Pushers, { X = Info.X, Y = Info.FeetY - Info.RY * 0.6, RX = Info.RX * 0.8, RY = Info.RY * 0.7, VX = V.X, VY = V.Y }) end
+                local Ball = Info.Ball
+                if Ball and Ball.Vel.Magnitude > 50 then
+                    table.insert(Pushers, { X = Ball.Pos.X, Y = Ball.Pos.Y, RX = Ball.R + 4, RY = Ball.R + 6, VX = Ball.Vel.X, VY = Ball.Vel.Y })
+                end
+            end
+
+            local Loose = false
+            for I = #List, 1, -1 do
+                local Leaf = List[I]
+                for _, Push in Pushers do
+                    local X, Y = (Leaf.X - Push.X) / (Push.RX + 8), (Leaf.Y - Push.Y) / (Push.RY + 8)
+                    if X * X + Y * Y < 1 then
+                        if Leaf.Down then
+                            Leaf.Down, Loose = false, true
+                            table.remove(Settled, table.find(Settled, Leaf))
+                            Leaf.Spin = Rand(-420, 420)
+                        end
+                        Leaf.VX = math.clamp(Push.VX * Rand(0.35, 0.75) + Rand(-40, 40), -620, 620)
+                        Leaf.VY = math.clamp(Push.VY * 0.35 - Rand(50, 110) - math.abs(Push.VX) * 0.16, -460, 260)
+                    end
+                end
+
+                if Leaf.Down then
+                    local Y = Edge(math.clamp(Leaf.X, G.L, G.R), G) - (Leaf.Rest or 0) - 3 * Sc
+                    Leaf.Y += (Y - Leaf.Y) * (1 - math.exp(-12 * D))
+                    if math.abs(Leaf.Y - Y) > 40 then Leaf.Y = Y end
+                else
+                    -- Light and draggy: quick shoves die off into a slow flutter
+                    local Sway = math.sin(G.Now * 2.1 + Leaf.Phase)
+                    local Drag = 1 - math.exp(-1.9 * D)
+                    Leaf.VX += (Sway * 42 - Leaf.VX) * Drag
+                    Leaf.VY += (46 + math.abs(Sway) * 26 - Leaf.VY) * Drag
+                    Leaf.X += Leaf.VX * D
+                    Leaf.Y += Leaf.VY * D
+                    Leaf.Rot += (Leaf.Spin * math.min(1, math.abs(Leaf.VX) / 120) + Sway * 60) * D
+                    local Over = Leaf.X > G.L + 3 and Leaf.X < G.R - 3
+                    if Over and Leaf.VY > 0 then
+                        local Ground = Edge(Leaf.X, G) - PileAt(Leaf.X, G) - 3 * Sc
+                        if Leaf.Y >= Ground and Leaf.Y < G.T + 14 * Sc then
+                            -- Slide off steep piles so they spread into heaps
+                            for _ = 1, 6 do
+                                local Here, A, B = PileAt(Leaf.X, G), PileAt(Leaf.X - CELL * 2, G), PileAt(Leaf.X + CELL * 2, G)
+                                if Here - math.min(A, B) < 7 * Sc then break end
+                                Leaf.X = math.clamp(Leaf.X + (A < B and -CELL * 2 or CELL * 2), G.L + 4, G.R - 4)
                             end
+                            Leaf.Down, Loose = true, true
+                            table.insert(Settled, Leaf)
                         end
                     end
+                    if Leaf.Y > G.T + 30 then Leaf.Age += D end
                 end
-                if P.N <= 0 then
-                    P.Gui:Destroy(); table.remove(Piles, I)
+
+                Leaf.Fade = math.min(1, Leaf.Fade + D * 1.5)
+                local Alpha = Leaf.Fade * math.clamp(4 - Leaf.Age, 0, 1)
+                if Alpha <= 0 and Leaf.Age > 1 or Leaf.Y > G.Screen.B + 20 then
+                    Leaf.Gui:Destroy()
+                    table.remove(List, I)
                 else
-                    local W, H = 28, 8
-                    if P.N >= 6 then W, H = 66, 22 elseif P.N >= 2.5 then W, H = 46, 14 end
-                    P.Gui.Size = UDim2.fromOffset(W*Sc, H*Sc)
-                    Pos(P.Gui, P.X-W*Sc/2, Top-H*Sc+2, G.Root)
+                    Leaf.Gui.Size = UDim2.fromOffset(math.round(Leaf.S * Sc), math.round(Leaf.S * Sc))
+                    Leaf.Gui.Rotation = Leaf.Rot % 360
+                    Tint(Leaf.Gui, White, 1 - Alpha)
+                    Put(Leaf.Gui, Leaf.X, Leaf.Y, G)
+                end
+            end
+
+            -- Leaves are stored by window position, so they travel with it
+            NextStack -= D
+            if Loose or NextStack <= 0 then
+                NextStack = 0.4
+                Stack(G)
+            end
+            if G.Moved.X ~= 0 or G.Moved.Y ~= 0 then
+                for _, Leaf in Settled do
+                    Leaf.X += G.Moved.X
+                    Leaf.Y += G.Moved.Y
+                end
+            end
+            for I = #Settled, 1, -1 do
+                local Leaf = Settled[I]
+                if Leaf.X < G.L or Leaf.X > G.R then
+                    Leaf.Down = false
+                    table.remove(Settled, I)
                 end
             end
         end
-        function Obj.Destroy() Box:Destroy() end
-        return Obj
+    end
+
+    local function Halloween()
+        local Box = Instance.new("Folder")
+        Box.Parent = Decor
+        local Fall = Leaves(Box)
+        local Patch = {}
+        for I, At in { 0.07, 0.3, 0.38, 0.68, 0.92 } do
+            local Lit = I % 2 == 1
+            Patch[I] = {
+                At = At + Rand(-0.02, 0.02), Size = Rand(38, 54), Seed = Rand(0, 100), Rot = Rand(-5, 5),
+                Glow = Lit and Sprite("glow", Box, 2) or nil, Gui = Sprite(Lit and "jack" or "pumpkin", Box, 4),
+            }
+        end
+        return {
+            Update = function(D, G)
+                Fall(D, G)
+                for _, P in Patch do
+                    local W = P.Size * G.Scale
+                    local X = math.clamp(G.L + (G.R - G.L) * P.At, G.L + W / 2 + 4, G.R - W / 2 - 4)
+                    P.Gui.Size = UDim2.fromOffset(math.round(W), math.round(W * 0.87))
+                    P.Gui.Rotation = P.Rot
+                    Put(P.Gui, X, Edge(X, G) - W * 0.38, G)
+                    if P.Glow then
+                        local Flicker = 0.55 + math.noise(G.Now * 3.1, P.Seed) * 0.4
+                        P.Glow.Size = UDim2.fromOffset(math.round(W * 2.3), math.round(W * 1.9))
+                        Tint(P.Glow, Color3.fromRGB(255, 150, 40), 1 - 0.6 * Flicker)
+                        Put(P.Glow, X, G.T - W * 0.36, G)
+                    end
+                end
+            end,
+            Destroy = function() Box:Destroy() end,
+        }
     end
 
     local function Thanksgiving()
-        local Hat = Instance.new("Frame")
-        Hat.BackgroundTransparency = 1
-        Hat.Size = UDim2.fromOffset(60, 52)
-        Hat.AnchorPoint = Vector2.new(0.5, 1)
+        local Box = Instance.new("Folder")
+        Box.Parent = Decor
+        local Fall = Leaves(Box)
+        local Hat = Sprite("hat", Box, 7)
         Hat.Rotation = 9
-        Hat.Parent = Decor
-        local Scale = Instance.new("UIScale"); Scale.Parent = Hat
-        local Black = Color3.fromRGB(22,22,26)
-        local Crown = Fr(Hat, 32, 36, Black, 4); Crown.Position = UDim2.fromOffset(14, 0)
-        local Band = Fr(Hat, 32, 6, Color3.fromRGB(240,240,235), 0); Band.Position = UDim2.fromOffset(14, 28)
-        local Buckle = Fr(Hat, 9, 9, Color3.fromRGB(230,190,50), 1); Buckle.Position = UDim2.fromOffset(25, 27)
-        local Hole = Fr(Hat, 5, 3, Black, 0); Hole.Position = UDim2.fromOffset(27, 30)
-        local Brim = Fr(Hat, 58, 8, Black, 3); Brim.Position = UDim2.fromOffset(1, 36)
-        local Obj = {}
-        function Obj.Update(D, G)
-            Scale.Scale = G.Scale
-            Pos(Hat, G.R-24*G.Scale, G.T+8*G.Scale, G.Root)
-        end
-        function Obj.Destroy() Hat:Destroy() end
-        return Obj
+        return {
+            Update = function(D, G)
+                Fall(D, G)
+                Hat.Size = UDim2.fromOffset(74 * G.Scale, 66 * G.Scale)
+                Put(Hat, G.R - 26 * G.Scale, G.T - 16 * G.Scale, G)
+            end,
+            Destroy = function() Box:Destroy() end,
+        }
     end
 
+    -- ------------------------------------------------------------------
+    -- New Year: rockets with trails, several burst shapes and fading embers
+    -- ------------------------------------------------------------------
     local function NewYear()
-        local Box = Instance.new("Folder"); Box.Parent = Decor
-        local Obj, Parts, Next = {}, {}, 0
-        for I = 1, 90 do
-            local F = Fr(Box, 4, 4, Color3.new(1,1,1), "full")
-            F.AnchorPoint = Vector2.new(0.5, 0.5); F.Visible = false
-            Parts[I] = {Gui=F, Life=0}
+        local Box = Instance.new("Folder")
+        Box.Parent = Decor
+        local Sparks, Rockets, Next = {}, {}, 0
+        for I = 1, 260 do
+            local Gui = Sprite("glow", Box, 2)
+            Gui.Visible = false
+            Sparks[I] = { Gui = Gui, Life = 0 }
         end
-        local Colors = {Color3.fromRGB(255,80,80), Color3.fromRGB(255,210,70), Color3.fromRGB(90,200,255), Color3.fromRGB(150,255,120), Color3.fromRGB(230,120,255)}
-        local function Burst(X, Y)
-            local Color, Used = Colors[math.random(#Colors)], 0
-            for _, P in ipairs(Parts) do
-                if P.Life <= 0 and Used < 24 then
-                    Used = Used + 1
-                    local A = (Used/24)*math.pi*2 + math.random()*0.2
-                    local S = 130 + math.random()*90
-                    P.X, P.Y, P.VX, P.VY, P.Life, P.Max = X, Y, math.cos(A)*S, math.sin(A)*S, 1.3, 1.3
-                    P.Gui.BackgroundColor3 = Color
-                    P.Gui.Visible = true
+        local Cursor = 0
+        local function Spark(X, Y, VX, VY, Life, Size, Color, Pull, Drag)
+            Cursor = Cursor % #Sparks + 1
+            local P = Sparks[Cursor]
+            P.X, P.Y, P.VX, P.VY, P.Life, P.Max, P.S, P.Color, P.Pull, P.Drag = X, Y, VX, VY, Life, Life, Size, Color, Pull, Drag
+            P.Gui.Visible = true
+        end
+        local Colors = {
+            Color3.fromRGB(255, 92, 84), Color3.fromRGB(255, 205, 92), Color3.fromRGB(96, 190, 255),
+            Color3.fromRGB(140, 255, 150), Color3.fromRGB(225, 130, 255), Color3.fromRGB(255, 240, 215),
+        }
+        local function Explode(X, Y, Sc)
+            local A, B, Kind = Colors[math.random(#Colors)], Colors[math.random(#Colors)], math.random(3)
+            Spark(X, Y, 0, 0, 0.28, 120, A, 0, 0)
+            local Count = Kind == 2 and 34 or 58
+            for I = 1, Count do
+                local Angle = I / Count * math.pi * 2 + Rand(-0.06, 0.06)
+                local Speed = (if Kind == 2 then 190 else 235 * math.sqrt(math.random())) * Sc
+                local Willow = Kind == 3
+                Spark(X, Y, math.cos(Angle) * Speed, math.sin(Angle) * Speed * (Kind == 2 and 0.55 or 1), Rand(0.9, 1.4) * (Willow and 1.7 or 1),
+                    Rand(5, 9), if Willow then Colors[2] elseif I % 3 == 0 then B else A, Willow and 120 or 75, Willow and 2.2 or 1.7)
+            end
+        end
+        return {
+            Update = function(D, G)
+                Next -= D
+                if Next <= 0 then
+                    Next = Rand(0.5, 1.9)
+                    local X = Rand(G.L, G.R)
+                    table.insert(Rockets, { X = X, Y = G.T - 4, VX = Rand(-40, 40), VY = -Rand(330, 480) * G.Scale, Fuse = Rand(0.5, 0.8) })
                 end
-            end
-        end
-        function Obj.Update(D, G)
-            Next = Next - D
-            if Next <= 0 then
-                Next = 0.7 + math.random()*1.5
-                Burst(G.L-100+math.random()*(G.R-G.L+200), G.T-60-math.random()*220*G.Scale)
-            end
-            for _, P in ipairs(Parts) do
-                if P.Life > 0 then
-                    P.Life = P.Life - D
-                    P.VY = P.VY + 120*D
-                    P.X, P.Y = P.X+P.VX*D, P.Y+P.VY*D
-                    P.VX = P.VX*math.exp(-1.4*D)
-                    P.Gui.BackgroundTransparency = 1 - math.clamp(P.Life/P.Max, 0, 1)
-                    Pos(P.Gui, P.X, P.Y, G.Root)
-                    if P.Life <= 0 then P.Gui.Visible = false end
+                for I = #Rockets, 1, -1 do
+                    local R = Rockets[I]
+                    R.Fuse -= D
+                    R.VY += 260 * D
+                    R.X += R.VX * D
+                    R.Y += R.VY * D
+                    Spark(R.X, R.Y, Rand(-14, 14), Rand(20, 60), 0.35, 6, Color3.fromRGB(255, 214, 150), 60, 1)
+                    if R.Fuse <= 0 or R.Y < G.Screen.T + 30 then
+                        Explode(R.X, R.Y, G.Scale)
+                        table.remove(Rockets, I)
+                    end
                 end
-            end
-        end
-        function Obj.Destroy() Box:Destroy() end
-        return Obj
+                for _, P in Sparks do
+                    if P.Life > 0 then
+                        P.Life -= D
+                        local Slow = math.exp(-P.Drag * D)
+                        P.VX, P.VY = P.VX * Slow, P.VY * Slow + P.Pull * D
+                        P.X += P.VX * D
+                        P.Y += P.VY * D
+                        local Left = math.clamp(P.Life / P.Max, 0, 1)
+                        local Twinkle = if Left < 0.45 and P.S < 20 then Rand(0.35, 1) else 1
+                        local Size = math.max(1, math.round(P.S * G.Scale * (0.5 + 0.5 * Left)))
+                        P.Gui.Size = UDim2.fromOffset(Size, Size)
+                        Tint(P.Gui, White:Lerp(P.Color, math.clamp((1 - Left) * 5, 0, 1)), 1 - math.min(1, Left * 2) * Twinkle)
+                        Put(P.Gui, P.X, P.Y, G)
+                        if P.Life <= 0 then P.Gui.Visible = false end
+                    end
+                end
+            end,
+            Destroy = function() Box:Destroy() end,
+        }
     end
 
     local Current, CurrentName
-    local LastCheck = 0
+    local LastCheck, LastPointer, LastCorner = 0, nil, nil
     Library:GiveSignal(Main:GetPropertyChangedSignal("Visible"):Connect(function()
         if Main.Visible and Library.SnowmanRestore then Library.SnowmanRestore() end
     end))
+    Library:OnUnload(function()
+        if Current then Current.Destroy() end
+        Current = nil
+    end)
     Library:GiveSignal(RunService.RenderStepped:Connect(function(Dt)
         if Library.Unloaded then return end
         local Open = Main.Visible and Library.Toggled ~= false
         Decor.Visible = Open
         local Now = os.clock()
-        if Dirty or Now-LastCheck > 5 then
+        if Dirty or Now - LastCheck > 5 then
             Dirty, LastCheck = false, Now
             local Want = Resolve()
             local Month, Day = Today()
-            local Key = tostring(Want) .. ((Want == "Christmas" and Month == 12 and Day == 25) and "-santa" or "")
+            local Santa = Want == "Christmas" and Month == 12 and Day == 25
+            local Key = tostring(Want) .. (Santa and "-santa" or "")
             if Key ~= CurrentName then
                 if Current then Current.Destroy() end
                 Current, CurrentName = nil, Key
                 Library.SnowmanRestore = nil
-                if Want == "Christmas" then Current = Snow(nil, Month == 12 and Day == 25)
+                if Want == "Christmas" then Current = Snow(Santa)
                 elseif Want == "Halloween" then Current = Halloween()
                 elseif Want == "Thanksgiving" then Current = Thanksgiving()
                 elseif Want == "New Year" then Current = NewYear() end
             end
         end
-        if not Current or not Open then return end
+        if not Current or not Open then
+            LastPointer, LastCorner = nil, nil
+            return
+        end
         local P, A = Main.AbsolutePosition, Main.AbsoluteSize
-        local Root = ScreenGui.AbsolutePosition
-        local RS = ScreenGui.AbsoluteSize
-        Current.Update(math.min(Dt, 0.1), {
-            L=P.X, T=P.Y, R=P.X+A.X, B=P.Y+A.Y, Root=Root, Scale=math.clamp(Library.DPIScale or 1, 0.65, 1.55),
-            Info=Library.MascotInfo, Now=Now, Screen={L=Root.X, T=Root.Y, R=Root.X+RS.X, B=Root.Y+RS.Y},
+        if A.X < 60 then return end
+        local Root, RS = ScreenGui.AbsolutePosition, ScreenGui.AbsoluteSize
+        local Scale = math.clamp(Library.DPIScale or 1, 0.65, 1.55)
+        local Pointer = Vector2.new(Mouse.X, Mouse.Y)
+        local Moved = LastCorner and P - LastCorner or Vector2.zero
+        Current.Update(math.min(Dt, 0.05), {
+            L = P.X, T = P.Y, R = P.X + A.X, B = P.Y + A.Y, Root = Root, Scale = Scale,
+            Radius = math.min((Library.CornerRadius or 0) * (Library.DPIScale or 1), A.X / 4),
+            Info = Library.MascotInfo, Now = Now, Moved = Moved,
+            Pointer = Pointer, PointerDelta = LastPointer and Pointer - LastPointer or Vector2.zero,
+            Screen = { L = Root.X, T = Root.Y, R = Root.X + RS.X, B = Root.Y + RS.Y },
         })
+        LastPointer, LastCorner = Pointer, P
     end))
 end
-
 
 function Library:CreateWindow(WindowInfo)
     -- The mascot waits for startup and the target groupbox before it appears.
@@ -15073,6 +16072,7 @@ function Library:CreateWindow(WindowInfo)
     Library.MascotWindowDragging = false
     Library.MascotWatchWindowGesture = nil
     Library.MascotApi = nil
+    Library.MascotInfo = nil
     WindowInfo = Library:Validate(WindowInfo, Templates.Window)
     Library.Seasonal = {Enabled = WindowInfo.Seasonal ~= false, Keep = false, Pick = "Christmas"}
     local ViewportSize: Vector2 = workspace.CurrentCamera.ViewportSize
