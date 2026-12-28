@@ -874,6 +874,12 @@ function SaveManager:BuildConfigSection(Tab: any, IconName: string)
 
                 SaveManager.Library:Notify(string.format("Successfully created config %q", ConfigName))
                 RefreshList()
+                -- Select the config we just made, so "Set as autoload" / Load / Overwrite act on it
+                -- instead of whatever was selected before.
+                if ConfigList and ConfigList.SetValue then
+                    ConfigList:SetValue(ConfigName)
+                end
+                ConfigNameInput:SetValue("")
             end
         )
     end)
