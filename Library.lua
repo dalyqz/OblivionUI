@@ -14757,17 +14757,18 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         end
     end
     Shared.Poof = Poof
-    local function InUse(O)
+    -- Alone: do not ask its mate again (ball and hoop belong together, they would ask each other for ever)
+    local function InUse(O, Alone)
         if O.Holder or O.Busy or O.Drag or O.Pass then return true end
         for Index in ipairs(O.Def.Seats or {}) do
             if SeatTaken(O, Index) then return true end
         end
         for _, P in ipairs(Shared.Pets) do
             local A, Sc = P.S.AI, P.S.Scene
-            local N = A.Next
+            local N = A.Plan
             if A.Obj == O or A.Ball == O or A.Hoop == O or (N and (N.Obj == O or N.Ball == O)) or (Sc and (Sc.Toy == O or Sc.Ball == O)) then return true end
         end
-        return O.Mate ~= nil and not O.Mate.Gone and not O.Mate.Leaving and InUse(O.Mate)
+        return not Alone and O.Mate ~= nil and not O.Mate.Gone and not O.Mate.Leaving and InUse(O.Mate, true)
     end
     -- Mascots tidy up after themselves: what they brought along disappears once nobody uses it any more
     local function PutAway(O)
@@ -14833,32 +14834,41 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             end
         end
     end
+    local ObjectStep
     local function ObjectsStep(D, Ctx, Now)
         BallsApart()
         if Shared.Frame%2 == 0 then BoxesApart(D*2, Ctx, Now) end
         for Slot, O in ipairs(table.clone(Shared.Objects)) do
             O.Slot = Slot
-            local S = O.Holder
-            if S and (S.Dead or S.Down or S.Grab or S.Held ~= O) then
-                if S.Held == O then Drop(S) else O.Holder = nil end
-                S = O.Holder
+            local OK, Err = pcall(ObjectStep, O, D, Ctx, Now)
+            if not OK then
+                Shared.Errors = (Shared.Errors or 0)+1
+                if Shared.Errors <= 3 then warn("[OblivionUI] " .. O.Kind .. ": " .. tostring(Err)) end
+                pcall(RemoveObject, O)
             end
-            if O.Busy and (O.Busy.Dead or O.Busy.Down or O.Busy.Grab or (O.Busy.Ride ~= O and not (O.Busy.Tramp and O.Busy.Tramp.O == O) and O.Busy.Playing ~= O)) then O.Busy = nil end
-            -- What is in the menu or stands on its top edge goes with it and is back in place afterwards.
-            -- Everything else stays where it is.
-            if Ctx.UIOpen then
-                O.Hidden = nil
-                local Base = O.SupObj and (O.SupObj.SupObj or O.SupObj) or O
-                if O.OnMain or Base.Sup == Main then O.TopAt = Now end
-                O.OnTop = O.TopAt ~= nil and Now-O.TopAt < 0.5
-            elseif not O.Hidden and not S and (O.Inside or O.OnTop) then
-                O.Hidden, O.Drag = true, nil
-                Show(O, 0, 0, 1, 1, 0, O.Z, false)
-            end
-            Shared.Tidy(O, D, Now)
-            if not O.Hidden and not O.Gone then
-                if O.Def.Ball then BallStep(O, D, Ctx) else BoxStep(O, D, Ctx, Now) end
-            end
+        end
+    end
+    ObjectStep = function(O, D, Ctx, Now)
+        local S = O.Holder
+        if S and (S.Dead or S.Down or S.Grab or S.Held ~= O) then
+            if S.Held == O then Drop(S) else O.Holder = nil end
+            S = O.Holder
+        end
+        if O.Busy and (O.Busy.Dead or O.Busy.Down or O.Busy.Grab or (O.Busy.Ride ~= O and not (O.Busy.Tramp and O.Busy.Tramp.O == O) and O.Busy.Playing ~= O)) then O.Busy = nil end
+        -- What is in the menu or stands on its top edge goes with it and is back in place afterwards.
+        -- Everything else stays where it is.
+        if Ctx.UIOpen then
+            O.Hidden = nil
+            local Base = O.SupObj and (O.SupObj.SupObj or O.SupObj) or O
+            if O.OnMain or Base.Sup == Main then O.TopAt = Now end
+            O.OnTop = O.TopAt ~= nil and Now-O.TopAt < 0.5
+        elseif not O.Hidden and not S and (O.Inside or O.OnTop) then
+            O.Hidden, O.Drag = true, nil
+            Show(O, 0, 0, 1, 1, 0, O.Z, false)
+        end
+        Shared.Tidy(O, D, Now)
+        if not O.Hidden and not O.Gone then
+            if O.Def.Ball then BallStep(O, D, Ctx) else BoxStep(O, D, Ctx, Now) end
         end
     end
     -- Small bits flying off when somebody takes a bite
@@ -15956,6 +15966,127 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         end
     end
 
+    -- ======================================================================
+    -- Bodies. The joints of every copy are rebuilt from what Roblox defines for the two body types, whatever
+    -- state the model arrives in: games ragdoll and rescale characters, and newer R15 avatars come with
+    -- AnimationConstraints instead of Motor6D joints.
+    -- ======================================================================
+    local Rigs = {}
+    -- {name, parent part, part, attachment both parts share}
+    Rigs.R15 = {
+        {"Root", "HumanoidRootPart", "LowerTorso", "RootRigAttachment"}, {"Waist", "LowerTorso", "UpperTorso", "WaistRigAttachment"}, {"Neck", "UpperTorso", "Head", "NeckRigAttachment"},
+        {"LeftShoulder", "UpperTorso", "LeftUpperArm", "LeftShoulderRigAttachment"}, {"LeftElbow", "LeftUpperArm", "LeftLowerArm", "LeftElbowRigAttachment"}, {"LeftWrist", "LeftLowerArm", "LeftHand", "LeftWristRigAttachment"},
+        {"RightShoulder", "UpperTorso", "RightUpperArm", "RightShoulderRigAttachment"}, {"RightElbow", "RightUpperArm", "RightLowerArm", "RightElbowRigAttachment"}, {"RightWrist", "RightLowerArm", "RightHand", "RightWristRigAttachment"},
+        {"LeftHip", "LowerTorso", "LeftUpperLeg", "LeftHipRigAttachment"}, {"LeftKnee", "LeftUpperLeg", "LeftLowerLeg", "LeftKneeRigAttachment"}, {"LeftAnkle", "LeftLowerLeg", "LeftFoot", "LeftAnkleRigAttachment"},
+        {"RightHip", "LowerTorso", "RightUpperLeg", "RightHipRigAttachment"}, {"RightKnee", "RightUpperLeg", "RightLowerLeg", "RightKneeRigAttachment"}, {"RightAnkle", "RightLowerLeg", "RightFoot", "RightAnkleRigAttachment"},
+    }
+    -- R6 has fixed joints: {name, parent part, part, C0, C1, rotation of both}
+    local Upright = CFrame.new(0,0,0, -1,0,0, 0,0,1, 0,1,0)
+    local ToRight, ToLeft = CFrame.new(0,0,0, 0,0,1, 0,1,0, -1,0,0), CFrame.new(0,0,0, 0,0,-1, 0,1,0, 1,0,0)
+    Rigs.R6 = {
+        {"RootJoint", "HumanoidRootPart", "Torso", Vector3.zero, Vector3.zero, Upright}, {"Neck", "Torso", "Head", Vector3.new(0,1,0), Vector3.new(0,-0.5,0), Upright},
+        {"Right Shoulder", "Torso", "Right Arm", Vector3.new(1,0.5,0), Vector3.new(-0.5,0.5,0), ToRight}, {"Left Shoulder", "Torso", "Left Arm", Vector3.new(-1,0.5,0), Vector3.new(0.5,0.5,0), ToLeft},
+        {"Right Hip", "Torso", "Right Leg", Vector3.new(1,-1,0), Vector3.new(0.5,1,0), ToRight}, {"Left Hip", "Torso", "Left Leg", Vector3.new(-1,-1,0), Vector3.new(-0.5,1,0), ToLeft},
+    }
+    function Rigs.Whole(Model)
+        if not Model then return false end
+        for _, Row in ipairs(Model:FindFirstChild("UpperTorso") and Rigs.R15 or Rigs.R6) do
+            local P0, P1 = Model:FindFirstChild(Row[2]), Model:FindFirstChild(Row[3])
+            if not P0 or not P1 or not P0:IsA("BasePart") or not P1:IsA("BasePart") then return false end
+        end
+        return true
+    end
+    -- Gives every limb exactly one correct joint. Returns joint -> resting C0.
+    function Rigs.Joint(Model, IsR15)
+        local Rest, Limbs = {}, {}
+        for _, Row in ipairs(IsR15 and Rigs.R15 or Rigs.R6) do
+            local P0, P1 = Model:FindFirstChild(Row[2]), Model:FindFirstChild(Row[3])
+            if P0 and P1 then
+                Limbs[P0], Limbs[P1] = true, true
+                local C0, C1
+                if IsR15 then
+                    local A0, A1 = P0:FindFirstChild(Row[4]), P1:FindFirstChild(Row[4])
+                    if A0 and A1 then C0, C1 = A0.CFrame, A1.CFrame end
+                else
+                    local Torso = Model:FindFirstChild("Torso")
+                    local Size = Torso and Torso.Size.Y/2 or 1
+                    C0, C1 = CFrame.new(Row[4]*Size)*Row[6], CFrame.new(Row[5]*Size)*Row[6]
+                end
+                local Motor
+                for _, D in ipairs(Model:GetDescendants()) do
+                    if D:IsA("Motor6D") and (D.Part1 == P1 or (D.Name == Row[1] and D.Part1 == nil)) and (not Motor or D.Name == Row[1]) then Motor = D end
+                end
+                if C0 or Motor then
+                    if not Motor then
+                        Motor = Instance.new("Motor6D")
+                        Motor.Name = Row[1]
+                    end
+                    Motor.Part0, Motor.Part1 = P0, P1
+                    if C0 then Motor.C0, Motor.C1 = C0, C1 end
+                    pcall(function() Motor.Enabled = true end)
+                    if not Motor.Parent then Motor.Parent = IsR15 and P1 or P0 end
+                    Rest[Motor] = Motor.C0
+                end
+            end
+        end
+        -- Nothing else may hold two limbs together, it would pull against the real joint
+        for _, D in ipairs(Model:GetDescendants()) do
+            if (D:IsA("JointInstance") or D:IsA("WeldConstraint")) and not Rest[D] and D.Part0 and D.Part1 and Limbs[D.Part0] and Limbs[D.Part1] then D:Destroy() end
+        end
+        return Rest
+    end
+    -- A fresh model in the resting pose. Only when Roblox gives us none, the character itself is copied.
+    function Rigs.Fetch(Character, UserId)
+        local function Try(Name, ...)
+            local Args = table.pack(...)
+            for _, Method in ipairs({Name .. "Async", Name}) do -- the newer name first
+                local OK, Model = pcall(function() return Players[Method](Players, table.unpack(Args, 1, Args.n)) end)
+                if OK and Model then
+                    if Rigs.Whole(Model) then return Model end
+                    pcall(function() Model:Destroy() end)
+                end
+            end
+            return nil
+        end
+        local Model
+        if Character then
+            local Human = Character:WaitForChild("Humanoid", 5)
+            Character:WaitForChild("HumanoidRootPart", 5)
+            local OK, Look = pcall(function() return Human:GetAppliedDescription() end)
+            if OK and Look then Model = Try("CreateHumanoidModelFromDescription", Look, Human.RigType) end
+        end
+        Model = Model or Try("CreateHumanoidModelFromUserId", UserId)
+        if not Model and Character then
+            local Was = Character.Archivable
+            local OK, Copy = pcall(function()
+                Character.Archivable = true
+                return Character:Clone()
+            end)
+            pcall(function() Character.Archivable = Was end)
+            Model = OK and Rigs.Whole(Copy) and Copy or nil
+        end
+        return Model
+    end
+    -- Waits until Roblox is done scaling the body, then switches that off so nothing moves later on
+    function Rigs.Settle(Model, Human)
+        local function Measure()
+            local Sum = 0
+            for _, P in ipairs(Model:GetChildren()) do
+                if P:IsA("BasePart") then Sum = Sum+P.Size.X+P.Size.Y+P.Size.Z end
+            end
+            return Sum
+        end
+        local Last, Same = Measure(), 0
+        for _ = 1, 24 do
+            RunService.RenderStepped:Wait()
+            local Now = Measure()
+            Same = math.abs(Now-Last) < 0.001 and Same+1 or 0
+            Last = Now
+            if Same >= 3 then break end
+        end
+        if Human then pcall(function() Human.AutomaticScalingEnabled = false end) end
+    end
+
     local SpawnPet
     SpawnPet = function(Opts)
     local REST_SECONDS = 0.85
@@ -16154,25 +16285,20 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         S.Generation = S.Generation + 1
         local Version = S.Generation
         task.spawn(function()
-            local Model
-            if Character and not S.OverrideId then
-                Character:WaitForChild("Humanoid", 5)
-                Character:WaitForChild("HumanoidRootPart", 5)
-                local Was = Character.Archivable
-                local OK, Copy = pcall(function()
-                    Character.Archivable = true
-                    return Character:Clone()
-                end)
-                pcall(function() Character.Archivable = Was end)
-                if OK then Model = Copy end
-            end
-            if Model and not (Model:FindFirstChild("HumanoidRootPart") or Model.PrimaryPart) then Model:Destroy(); Model=nil end
-            if not Model then
-                local OK, Copy = pcall(function() return Players:CreateHumanoidModelFromUserId(S.OverrideId or Player.UserId) end)
-                if OK then Model = Copy end
-            end
+            local Model = Rigs.Fetch(not S.OverrideId and Character or nil, S.OverrideId or Player.UserId)
             if not Model then return end
             if Version ~= S.Generation or Library.Unloaded or not Pet.Parent then Model:Destroy(); return end
+            -- Accessories held by a RigidConstraint keep their place with a plain weld
+            for _, D in ipairs(Model:GetDescendants()) do
+                if D:IsA("RigidConstraint") and D.Attachment0 and D.Attachment1 then
+                    local P0, P1 = D.Attachment0.Parent, D.Attachment1.Parent
+                    if P0 and P1 and P0:IsA("BasePart") and P1:IsA("BasePart") then
+                        local Weld = Instance.new("Weld")
+                        Weld.Part0, Weld.Part1, Weld.C0, Weld.C1 = P0, P1, D.Attachment0.CFrame, D.Attachment1.CFrame
+                        Weld.Parent = P1
+                    end
+                end
+            end
             for _, D in ipairs(Model:GetDescendants()) do
                 if D:IsA("LuaSourceContainer") or D:IsA("Tool") or D:IsA("Animator") or D:IsA("BodyMover")
                     or D:IsA("ParticleEmitter") or D:IsA("Trail") or D:IsA("Beam") or D:IsA("Sound")
@@ -16187,7 +16313,6 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             local RigHum = Model:FindFirstChildOfClass("Humanoid")
             local IsR15 = (RigHum ~= nil and RigHum.RigType == Enum.HumanoidRigType.R15)
                 or Model:FindFirstChild("UpperTorso") ~= nil
-            local NewJoints = {}
             for _, D in ipairs(Model:GetDescendants()) do
                 if D:IsA("BasePart") then
                     D.Anchored = D == Root
@@ -16195,7 +16320,23 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
                     D.CanTouch = false
                     D.CanQuery = false
                     D.LocalTransparencyModifier = 0
-                elseif D:IsA("Motor6D") then
+                elseif D:IsA("Humanoid") then
+                    D.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+                    D.AutoRotate = false
+                    D.BreakJointsOnDeath = false
+                    pcall(function() D.EvaluateStateMachine = false end)
+                end
+            end
+            Model.PrimaryPart = Root
+            Model:PivotTo(CFrame.new())
+            Model.Parent = World
+            Rigs.Joint(Model, IsR15)
+            Rigs.Settle(Model, RigHum)
+            if Version ~= S.Generation or Library.Unloaded or not Pet.Parent then Model:Destroy(); return end
+            Rigs.Joint(Model, IsR15) -- once more with the final sizes
+            local NewJoints = {}
+            for _, D in ipairs(Model:GetDescendants()) do
+                if D:IsA("Motor6D") then
                     D.Transform = CFrame.identity
                     local N = D.Name:lower():gsub("%s+", "")
                     local W = (N:find("root") or N:find("waist")) and 0.30 or (N:find("neck") and 0.50 or 1)
@@ -16210,21 +16351,10 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
                     local I = #NewJoints+1
                     NewJoints[I] = {Joint=D, Base=D.C0, Name=N, Weight=W, Phase=math.sin(I*2.39996),
                         X=0,Y=0,Z=0,WX=0,WY=0,WZ=0, R15=IsR15, Hinge=Hinge, MinX=MinX, MaxX=MaxX}
-                elseif D:IsA("Humanoid") then
-                    D.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-                    D.AutoRotate = false
-                    D.BreakJointsOnDeath = false
-                    pcall(function() D.EvaluateStateMachine = false end)
                 end
             end
-            Model.PrimaryPart = Root
-            Model:PivotTo(CFrame.new())
-            Model.Parent = World
-            if IsR15 then
-                -- Let the R15 motors settle into the rest pose before measuring it.
-                RunService.RenderStepped:Wait()
-                if Version ~= S.Generation or Library.Unloaded or not Pet.Parent then Model:Destroy(); return end
-            end
+            RunService.RenderStepped:Wait()
+            if Version ~= S.Generation or Library.Unloaded or not Pet.Parent then Model:Destroy(); return end
             local CF, Size = Model:GetBoundingBox()
             local Extent = math.max(Size.X, Size.Y, Size.Z, 1)
             Focus = CF.Position
@@ -16272,6 +16402,17 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             end
             S.Ready = true
             FitCamera()
+            -- Clothes and body parts can still arrive late, so the joints are checked again twice
+            for _, Seconds in ipairs({1.5, 6}) do
+                task.delay(Seconds, function()
+                    if Version ~= S.Generation or Rig ~= Model or not Model.Parent then return end
+                    local Rest = Rigs.Joint(Model, IsR15)
+                    for _, Entry in ipairs(NewJoints) do
+                        if Rest[Entry.Joint] then Entry.Base = Rest[Entry.Joint] end
+                    end
+                    S.PoseT = 1
+                end)
+            end
         end)
     end
     Rebuild(not S.OverrideId and Player.Character or nil)
@@ -17664,14 +17805,14 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         else Next = {State="Fetch", Obj=O, Timer=14} end
         S.WalkDir, S.Look = Dir, Dir
         SetEmote("Push", 0.5)
-        S.AI = {State="Wish", T=0.55, Next=Next}
+        S.AI = {State="Wish", T=0.55, Plan=Next}
         S.NextWish = os.clock()+Rand(14,34)
         return true
     end
     function States.Wish(A, D)
         Still()
         A.T = A.T-D
-        if A.T <= 0 then S.Look, S.AI = nil, A.Next end
+        if A.T <= 0 then S.Look, S.AI = nil, A.Plan end
     end
     -- Straight into his hands: a snack while swimming, a toy to argue about
     function Me.Conjure(Kind)
@@ -19406,7 +19547,14 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         end
         if not Usable then return end
 
-        for _, Sc in ipairs(table.clone(Shared.Scenes)) do SceneStep(Sc, D, World, Now) end
+        for _, Sc in ipairs(table.clone(Shared.Scenes)) do
+            local OK, Err = pcall(SceneStep, Sc, D, World, Now)
+            if not OK then
+                Shared.Errors = (Shared.Errors or 0)+1
+                if Shared.Errors <= 3 then warn("[OblivionUI] scene: " .. tostring(Err)) end
+                pcall(EndScene, Sc)
+            end
+        end
         -- Nobody stands inside somebody else for long
         if Shared.Frame%3 == 0 then
             for I, A in ipairs(Shared.Pets) do
@@ -19441,7 +19589,12 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         CrumbStep(D)
         CloudStep(D, World)
         MoteStep(D, World)
-        EventStep(D, Now, World)
+        local OK, Err = pcall(EventStep, D, Now, World)
+        if not OK then
+            Shared.Errors = (Shared.Errors or 0)+1
+            if Shared.Errors <= 3 then warn("[OblivionUI] event: " .. tostring(Err)) end
+            Shared.Event, Shared.Wanted = nil, nil
+        end
     end))
 
     function Library:AddMascotSurface(Frame)
