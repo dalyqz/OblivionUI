@@ -5818,6 +5818,16 @@ do
                     end)
                 end,
             })
+        Groupbox:AddButton({
+            Text = "Spawn special pet",
+            Tooltip = "Spawns a special mascot pet along with the mascot spawning",
+            Func = function()
+                Picked(function(Name)
+                    local OK, Why = Api.SpawnSpecialFor and Api.SpawnSpecialFor(Name)
+                    if not OK then Library:Notify({ Title = "Animals", Description = Why or "Could not spawn", Time = 3 }) end
+                end)
+            end,
+        })
         Api.OnChange(function()
             local Names = Api.Names()
             PetList:SetValues(Names)
@@ -5834,6 +5844,12 @@ do
             Values = { "Off", "Clock", "Cycle" },
             Default = Library.MascotDaylight,
             Callback = function(Value) Library.MascotDaylight = Value end,
+        })
+        Groupbox:AddToggle(Prefix .. "MascotHawk", {
+            Text = "Hawk event",
+            Tooltip = "A hawk occasionally swoops in and carries a mascot off until it is rescued (click the hawk).",
+            Default = Library.MascotHawk ~= false,
+            Callback = function(Value) Library.MascotHawk = Value end,
         })
         Groupbox:AddToggle(Prefix .. "MascotEvents", {
             Text = "Random events",
@@ -5869,6 +5885,8 @@ do
             { "Scream", "Scream volume", true }, { "Hit", "Hit volume", true }, { "Slip", "Slip volume", true }, { "Fight", "Fight volume", true },
             { "Stolen", "Stolen toy volume", true }, { "FightAngry", "Angry volume", true }, { "Bat", "Bat volume" }, { "Eat", "Eating volume" },
             { "Splash", "Splash volume" }, { "Score", "Basket volume" }, { "Snore", "Snoring volume" },
+            { "Cat", "Cat volume" }, { "Dog", "Dog volume" }, { "Rabbit", "Rabbit volume" },
+            { "Turtle", "Turtle volume" }, { "Hawk", "Hawk volume" }, { "Vomit", "Sick volume" },
         } do
             if Entry[3] or Api.HasSound(Entry[1]) then
                 Groupbox:AddSlider(Prefix .. "MascotVolume" .. Entry[1], {
@@ -5881,6 +5899,48 @@ do
         end
 
         local Things = Box:AddTab("Objects", "package")
+        -- Animal companions
+        local Pets = Box:AddTab("Animals", "smile")
+        local PetSpecies = (Api.AnimalSpecies and Api.AnimalSpecies[1]) or "Cat"
+        local SpeciesDrop = Pets:AddDropdown(Prefix .. "AnimalSpecies", {
+            Text = "Animal",
+            Values = Api.AnimalSpecies or { "Cat" },
+            Default = PetSpecies,
+            Callback = function(V) PetSpecies = V end,
+        })
+        local FirstVars = (Api.AnimalVariants and Api.AnimalVariants(PetSpecies)) or {}
+        local VariantDrop = Pets:AddDropdown(Prefix .. "AnimalVariant", {
+            Text = "Coat / variant",
+            Values = FirstVars,
+            Default = FirstVars[1],
+        })
+        SpeciesDrop:OnChanged(function()
+            PetSpecies = SpeciesDrop.Value
+            local Vs = Api.AnimalVariants(PetSpecies)
+            VariantDrop:SetValues(Vs)
+            VariantDrop:SetValue(Vs[1])
+        end)
+        local OwnerDrop = Pets:AddDropdown(Prefix .. "AnimalOwner", {
+            Text = "Give to",
+            Values = Api.Names(),
+            AllowNull = true,
+            Tooltip = "Which mascot the animal bonds to. Leave empty to pick the first one.",
+        })
+        Pets:AddButton({ Text = "Spawn animal", Func = function()
+            local OK, Why = Api.SpawnAnimal(PetSpecies, VariantDrop.Value, OwnerDrop.Value)
+            if not OK then Library:Notify({ Title = "Animals", Description = Why or "Could not spawn the animal", Time = 3 }) end
+        end })
+        Pets:AddLabel("A stork delivers the animal to the chosen mascot. Each mascot can keep up to " .. (Api.AnimalMax or 3) .. " animals, which wander and play nearby.", true)
+        if Api.Exclusives and #Api.Exclusives > 0 then
+            Pets:AddDivider()
+            for _, E in ipairs(Api.Exclusives) do
+                Pets:AddButton({ Text = "Spawn " .. E.Label, Func = function()
+                    local OK, Why = Api.SpawnExclusive(E.Key)
+                    if not OK then Library:Notify({ Title = "Animals", Description = Why or "Not available", Time = 3 }) end
+                end })
+            end
+            Pets:AddLabel("Exclusive pets only work while their exact owner username is in the game.", true)
+        end
         local Pick = Api.ObjectNames[1]
         Things:AddDropdown(Prefix .. "MascotObject", {
             Text = "Objects",
@@ -13716,6 +13776,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         Scream = IdList(Cfg.Scream), Hit = IdList(Cfg.Hit), Slip = IdList(Cfg.Slip), Talk = IdList(Cfg.Talk),
         Fight = IdList(Cfg.Fight), Stolen = IdList(Cfg.BallAngry), FightAngry = IdList(Cfg.FightAngry),
         Bat = IdList(Cfg.Bat), Eat = IdList(Cfg.Eat), Splash = IdList(Cfg.Splash), Score = IdList(Cfg.Score), Snore = IdList(Cfg.Snore),
+        Cat = IdList(Cfg.Cat), Dog = IdList(Cfg.Dog), Rabbit = IdList(Cfg.Rabbit), Turtle = IdList(Cfg.Turtle), Hawk = IdList(Cfg.Hawk), Vomit = IdList(Cfg.Vomit),
     }
     local GAIN = {0.3, 0.6, 1, 1.7, 2.6} -- the 1 to 5 volume sliders, 3 leaves sounds as they are
     local function Gain(Level) return GAIN[math.clamp(math.round(tonumber(Level) or 3), 1, 5)] end
@@ -14171,12 +14232,18 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         ["Teddy bear"] = {Art="teddy", Toy=true, W=38, H=45, Small=true, Hold="Hug"},
         ["Skateboard"] = {Art="skateboard", Ride=true, W=66, H=20, Hold="Carry"},
         ["Trampoline"] = {Art="trampoline", Bounce=true, W=138, H=42, Big=true, Block=1},
+        -- Fishing: rod + campfire are spawnable; the fish are caught, cooked and eaten
+        ["Fishing rod"] = {Emoji="\240\159\142\163", Rod=true, Lies=true, W=64, H=20, Thin=18, Hold="Carry", Tint=true},
+        ["Campfire"] = {Emoji="\240\159\148\165", Campfire=true, W=52, H=46, Big=true, Block=0.4},
+        ["Raw fish"] = {Emoji="\240\159\144\159", Food="fish", Fish="Raw", W=42, H=28, Small=true},
+        ["Cooked fish"] = {Emoji="\240\159\141\162", Food="fish", Fish="Cooked", W=42, H=28, Small=true},
     }
     local BallNames = {"Soccer ball","Basketball","Volleyball","Tennis ball","Football","Baseball","Bowling ball","Eight ball","Beach ball"}
     local ObjectNames = table.clone(BallNames)
     for _, Name in ipairs({"Basketball hoop","Baseball bat","Skateboard","Trampoline","Teddy bear","Rubber duck","Guitar","Trumpet","Keyboard","Drum kit",
         "Ladder","Flatscreen TV","Couch","Recliner","Bean bag","Bed","Wooden table","Wooden chair","Floor lamp",
-        "Plate","Pink cake","Cheeseburger","Pizza slice","Donut","Hot dog","Ice cream","Cup of water","Soda can","Juice box"}) do
+        "Plate","Pink cake","Cheeseburger","Pizza slice","Donut","Hot dog","Ice cream","Cup of water","Soda can","Juice box",
+        "Fishing rod","Campfire"}) do
         ObjectNames[#ObjectNames+1] = Name
     end
     -- What somebody can be fond of
@@ -14278,7 +14345,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             Stripes.Parent = Gui
         elseif Def.Emoji then
             Gui.Text = Def.Emoji
-            Gui.TextColor3 = Color3.new(1,1,1)
+            Gui.TextColor3 = Def.Tint and RandomColor() or Color3.new(1,1,1)
         else
             O.Art = Layer(Def.Art)
             if Def.Tint then SeasonArt.Tint(O.Art, RandomColor(), 0) end
@@ -17288,6 +17355,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
                 O.Refill = Now+45
                 if O.By then Shared.PutAway(O) else Drop(S, Vector2.new(S.WalkDir*70,-70)) end
             else
+                if O.Def.Fish == "Raw" then S.Sick = {T = 0} end
                 RemoveObject(O)
             end
             SetEmote("Cheer", 0.8)
@@ -18148,6 +18216,213 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         S.SeaPose, S.Look = Fast and "Swim" or "Tread", Fast and S.WalkDir or nil
     end
 
+    -- ======================================================================
+    -- Fishing: on the Beach pools or in the Ocean aquarium, a mascot stands on the
+    -- top edge, casts a line to the water, waits, and reels in a small, medium or
+    -- large fish. Small/medium get cooked on a campfire (if one is out) and eaten;
+    -- a large fish is cut up and shared with nearby mascots.
+    -- ======================================================================
+    local function ClearRod()
+        local R = S.RodGui
+        if R then
+            if R.Line then R.Line:Destroy() end
+            if R.Bob then R.Bob:Destroy() end
+            S.RodGui = nil
+        end
+    end
+    -- Where the water is right now, for whichever map is up. Returns nil if none.
+    local function FishWater(Ctx)
+        if Library.Ocean and Ctx.UIOpen then
+            local Sea = Library.Ocean
+            local C = Ctx.C
+            if not C then return nil end
+            return {Sea=Sea, L=C.L+24*Ctx.Scale, R=C.R-24*Ctx.Scale, Level=function(X) return Sea.Level(X) end, Splash=Sea.Splash, Inside=true}
+        end
+        if Library.Beach then
+            local Pool = Library.Beach.Pool()
+            if Pool then
+                return {L=Pool.L+6, R=Pool.R-6, Level=function(X) return Pool.Level(X) end, Splash=Pool.Splash, Inside=false}
+            end
+        end
+        return nil
+    end
+    local function NearCampfire(Ctx)
+        for _, O in ipairs(Shared.Objects) do
+            if O.Def.Campfire and not O.Hidden and not O.Holder and (O.Inside == true) == (Ctx.Inside == true)
+                and math.abs(O.Pos.X-S.Position.X) < 320*Ctx.Scale then
+                return O
+            end
+        end
+        return nil
+    end
+    -- Draw / move the line + bobber from the hand out to the water
+    local function DrawRod(HandX, HandY, WaterX, WaterY, Dip)
+        local R = S.RodGui
+        if not R then
+            local Line = Instance.new("Frame")
+            Line.Name = "MascotFishLine"
+            Line.AnchorPoint = Vector2.new(0.5, 0.5)
+            Line.BackgroundColor3 = Color3.fromRGB(240, 240, 245)
+            Line.BorderSizePixel = 0
+            Line.ZIndex = 16
+            Line.Parent = ScreenGui
+            local Bob = Instance.new("Frame")
+            Bob.Name = "MascotBobber"
+            Bob.AnchorPoint = Vector2.new(0.5, 0.5)
+            Bob.BackgroundColor3 = Color3.fromRGB(235, 70, 70)
+            Bob.BorderSizePixel = 0
+            Bob.ZIndex = 16
+            local Corner = Instance.new("UICorner")
+            Corner.CornerRadius = UDim.new(1, 0)
+            Corner.Parent = Bob
+            Bob.Parent = ScreenGui
+            R = {Line=Line, Bob=Bob}
+            S.RodGui = R
+        end
+        local Root = ScreenGui.AbsolutePosition
+        local BobY = WaterY + (Dip or 0)
+        local Mid = Vector2.new((HandX+WaterX)/2, (HandY+BobY)/2)
+        local Delta = Vector2.new(WaterX-HandX, BobY-HandY)
+        local Len = math.max(2, Delta.Magnitude)
+        R.Line.Size = UDim2.fromOffset(math.round(Len), 2)
+        R.Line.Position = UDim2.fromOffset(math.round(Mid.X-Root.X), math.round(Mid.Y-Root.Y))
+        R.Line.Rotation = math.deg(math.atan2(Delta.Y, Delta.X))
+        local BobS = math.max(4, math.round(7*(S.Ctx and S.Ctx.Scale or 1)))
+        R.Bob.Size = UDim2.fromOffset(BobS, BobS)
+        R.Bob.Position = UDim2.fromOffset(math.round(WaterX-Root.X), math.round(BobY-Root.Y))
+    end
+
+    function States.Fish(A, D, Ctx, Now)
+        local Water = FishWater(Ctx)
+        if not Water or S.Grab or S.Down then ClearRod(); if S.Held and S.Held.Def.Rod then RemoveObject(S.Held) end; return Idle() end
+        local Sc = Ctx.Scale
+        A.Timer = (A.Timer or 6) - D
+
+        if A.Phase == "Walk" then
+            if WalkTo(A.StandX, 1.3, D, Ctx) or A.Timer <= 0 then
+                A.Phase, A.Timer = "Cast", 1
+                A.Dir = A.CastX >= S.Position.X and 1 or -1
+                S.WalkDir, S.Look = A.Dir, A.Dir
+                A.BiteAt = Now + Rand(3, 8)
+                Water.Splash(A.CastX, 0.3)
+            end
+            return
+        end
+
+        local HandX = S.Position.X + A.Dir*Ctx.RX*0.8
+        local HandY = S.Position.Y - Ctx.RY*0.1
+        local WaterY = Water.Level(A.CastX)
+        S.Look = A.Dir
+        Still()
+
+        if A.Phase == "Cast" or A.Phase == "Wait" then
+            A.Phase = "Wait"
+            local Dip = math.sin(Now*2.2)*2*Sc
+            DrawRod(HandX, HandY, A.CastX, WaterY, Dip)
+            if math.random() < D*0.6 then Water.Splash(A.CastX, 0.06) end
+            if Now >= (A.BiteAt or 0) then
+                A.Phase, A.Timer = "Bite", 0.6
+                local Roll = math.random()
+                A.Size = Roll < 0.55 and "Small" or Roll < 0.85 and "Medium" or "Large"
+                Water.Splash(A.CastX, A.Size == "Large" and 1.4 or A.Size == "Medium" and 0.8 or 0.5)
+                Think(S, "\226\157\151")
+            end
+            return
+        end
+
+        if A.Phase == "Bite" then
+            DrawRod(HandX, HandY, A.CastX, WaterY, 10*Sc*math.min(1, (0.6-A.Timer)*3))
+            if A.Timer <= 0 then
+                ClearRod()
+                if S.Held and S.Held.Def.Rod then RemoveObject(S.Held) end
+                SetEmote("Cheer", 1)
+                Think(S, "\240\159\144\159")
+                Feed(S, "Fun", 0.2)
+                A.Phase, A.Timer = "Caught", 0.4
+            end
+            return
+        end
+
+        if A.Phase == "Caught" then
+            if A.Timer <= 0 then
+                local Fire = NearCampfire(Ctx)
+                if A.Size == "Large" then
+                    -- Cut it up and share with up to two nearby mascots
+                    local Shared2 = 0
+                    for _, P in ipairs(Shared.Pets) do
+                        if P ~= Me and Free(P) and SameSurface(Me, P) and not P.S.Held and Shared2 < 2 then
+                            Feed(P.S, "Hunger", 0.5)
+                            Feed(P.S, "Social", 0.2)
+                            P.SetEmote("Cheer", 1.2)
+                            Think(P.S, "\240\159\144\159")
+                            Shared2 += 1
+                        end
+                    end
+                    Feed(S, "Hunger", 0.5)
+                    Feed(S, "Social", 0.2)
+                    SetEmote(Shared2 > 0 and "Wave" or "Eat", 1.4)
+                    S.AI = {State="Idle", Timer=1.4}
+                elseif Fire and math.random() < 0.85 then
+                    S.AI = {State="Cook", Fire=Fire, Timer=12, Raw=true}
+                else
+                    local Fish = Me.Conjure("Raw fish")
+                    S.AI = Fish and {State="Fetch", Obj=Fish, Timer=14} or {State="Idle", Timer=1}
+                end
+            end
+            return
+        end
+
+        Idle()
+    end
+
+    -- Carry the catch to the campfire, hold it over the flames, then eat it
+    function States.Cook(A, D, Ctx, Now)
+        local Fire = A.Fire
+        A.Timer = (A.Timer or 12) - D
+        if not Fire or Fire.Gone or Fire.Hidden or A.Timer <= 0 then
+            if not S.Held then Me.Conjure(A.Done and "Cooked fish" or "Raw fish") end
+            S.AI = {State="Fetch", Obj=S.Held, Timer=14}
+            return
+        end
+        local Side = Fire.Pos.X >= S.Position.X and -1 or 1
+        local Spot = Fire.Pos.X + Side*(Ctx.RX + Fire.W*0.5 + 6*Ctx.Scale)
+        if not A.There then
+            if not S.Held then A.Fish = A.Fish or Me.Conjure("Raw fish") end
+            if WalkTo(Spot, 1.2, D, Ctx) then
+                A.There, A.CookAt = true, Now + 3
+                S.WalkDir, S.Look = -Side, -Side
+            end
+            return
+        end
+        Still()
+        S.Look = -Side
+        if math.random() < D*6 then Shared.Poof(Fire.Pos.X, Fire.Pos.Y - Fire.H*0.4, 10, Fire.Inside == true) end
+        if Now >= (A.CookAt or 0) and not A.Done then
+            A.Done = true
+            if S.Held then RemoveObject(S.Held); S.Held = nil end
+            local Cooked = Me.Conjure("Cooked fish")
+            SetEmote("Cheer", 1)
+            Think(S, "\240\159\141\162")
+            S.AI = Cooked and {State="Fetch", Obj=Cooked, Timer=14} or {State="Idle", Timer=1}
+        end
+    end
+
+    -- Decide to go fishing: needs water (Beach pool or Ocean) and a free pair of hands
+    local function PlanFish(Ctx)
+        if S.Held or not S.OnMain then return false end
+        local Water = FishWater(Ctx)
+        if not Water or Water.R - Water.L < 30 then return false end
+        local CastX = Rand(Water.L + 8, Water.R - 8)
+        local L, R = SupRange(Ctx)
+        -- Stand on the edge just beside the water
+        local StandX = math.clamp(CastX, L + Ctx.RX, math.max(L + Ctx.RX, R - Ctx.RX))
+        local Rod = Me.Conjure("Fishing rod")
+        if not Rod then return false end
+        S.AI = {State="Fish", Phase="Walk", CastX=CastX, StandX=StandX, Timer=7}
+        S.NextWish = os.clock() + Rand(16, 36)
+        return true
+    end
+
     local function Decide(Ctx, Now)
         local R = math.random()
         local L, Rr = SupRange(Ctx)
@@ -18178,6 +18453,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             S.AI = {State="Swim", Timer=Rand(9,18)}
             return
         end
+        if (Library.Beach or Library.Ocean) and S.OnMain and not S.Held and math.random() < 0.2 and PlanFish(Ctx) then return end
         if Library.Beach and not Ctx.Inside and not S.OnMain and math.random() < 0.3 and PlanPlatform(Ctx, Main) then return end
         if N.Energy < 0.2+0.12*(Shared.Night or 0) and math.random() < 0.6 then
             -- Dead tired: a bed or a chair, otherwise right where he is
@@ -18272,7 +18548,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             and (typeof(isrbxactive) ~= "function" or isrbxactive())
     end
     -- Things he continues after being in the air for a moment
-    local KeepState = {Event=true, Hoops=true, Dance=true, Tote=true, Leave=true, Vine=true, Plunge=true, Idle=true, Chase=true, Hold=true, Beg=true, Scene=true, Carry=true, Exit=true, Ladder=true, Eat=true, Swim=true}
+    local KeepState = {Event=true, Hoops=true, Dance=true, Tote=true, Leave=true, Vine=true, Plunge=true, Idle=true, Chase=true, Hold=true, Beg=true, Scene=true, Carry=true, Exit=true, Ladder=true, Eat=true, Swim=true, Fish=true}
     local function PickUp(B, Ctx)
         Take(S, B)
         B.Owner = S
@@ -18280,6 +18556,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
     end
     local function AIStep(D, Ctx, Now)
         local A = S.AI
+        if S.RodGui and (A.State ~= "Fish" or S.Grab or S.Down) then ClearRod() end
         if S.Climb or S.Rungs then S.Mode = nil; return end
         if A.State == "Leap" then
             S.Mode, S.WalkPx = nil, 0
@@ -18642,9 +18919,35 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         local Heat = math.clamp((S.AngryUntil-Now)*1.5, 0, 1)
         local Pulse = 0.82+0.18*math.sin(Now*13)
         local Under = S.Under and Color3.fromRGB(176,220,240) or Color3.new(1,1,1)
-        if Heat > 0 or S.Heat or S.Shade ~= Under then
-            View.ImageColor3 = Under:Lerp(Color3.fromRGB(255,62,48), Heat*Pulse)
-            S.Heat, S.Shade = Heat > 0 or nil, Under
+        -- Ate raw fish: turns green, feels queasy, a cartoon heave, then recovers
+        local Green = 0
+        if S.Sick then
+            S.Sick.T = S.Sick.T + D
+            local T = S.Sick.T
+            if T < 2.6 then
+                Green = math.min(1, T/1.2)
+                if not S.Sick.Groan and T > 0.6 then S.Sick.Groan = true Think(S, "\240\159\164\162") end
+            elseif T < 3.5 then
+                Green = 1
+                if not S.Sick.Heaved then
+                    S.Sick.Heaved = true
+                    local Dir = S.WalkDir or 1
+                    Crumble(S.Position.X + Dir*S.RX*0.7, S.Position.Y + S.RY*0.1, Color3.fromRGB(120,190,70))
+                    Crumble(S.Position.X + Dir*S.RX*0.95, S.Position.Y + S.RY*0.2, Color3.fromRGB(150,205,95))
+                    Play("Vomit", 1, Pet)
+                    SetEmote("Sad", 1.0)
+                end
+            elseif T < 4.4 then
+                Green = math.max(0, (4.4 - T)/0.9)
+            else
+                S.Sick = nil
+            end
+        end
+        if Heat > 0 or Green > 0 or S.Heat or S.Shade ~= Under then
+            local Base = Under:Lerp(Color3.fromRGB(255,62,48), Heat*Pulse)
+            if Green > 0 then Base = Base:Lerp(Color3.fromRGB(96,205,86), Green*0.85) end
+            View.ImageColor3 = Base
+            S.Heat, S.Shade = (Heat > 0 or Green > 0) or nil, Under
         end
 
         local St = S.AI.State
@@ -19212,7 +19515,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         S.OnMain = UIOpen and not S.Inside and not S.Climb and S.Ground and math.abs(S.Position.Y+RY-M.T) < 8
 
         -- Falling: scream once on a long drop, stop when he lands.
-        if S.Ground or S.Perch or S.Climb or S.Grab or S.Cross or S.Rungs or S.Lift then
+        if S.Ground or S.Perch or S.Climb or S.Grab or S.Cross or S.Rungs or S.Lift or S.Carried then
             if S.ScreamSnd then S.ScreamSnd:Stop(); S.ScreamSnd = nil end
             S.FallY, S.Screamed = nil, false
         else
@@ -19225,7 +19528,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
 
         -- Behaviour
         if S.Grudge and Now > S.Grudge.At then Me.Settle(Ctx) end
-        if S.Initialized and not S.Grab and not S.Perch and not S.Sea and not S.Tramp then
+        if S.Initialized and not S.Grab and not S.Perch and not S.Sea and not S.Tramp and not S.Carried then
             AIStep(D, Ctx, Now)
         else
             S.Mode, S.WalkPx = nil, 0
@@ -19271,6 +19574,12 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             else
                 S.Position = Point - SeatOffset(math.round(Size/1.22)*1.22, RY)
             end
+        end
+        if S.Carried then
+            S.Position = S.CarryPos or S.Position
+            S.Velocity = Vector2.zero
+            S.Ground, S.Sleeping = false, false
+            S.Ragdoll = math.max(S.Ragdoll or 0, 0.5)
         end
         -- In the pool he is in the water up to the waist
         local Pool = Library.Beach and Library.Beach.Pool()
@@ -19693,6 +20002,765 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         if not Library.MascotWindowDragging then Shake.Count, Shake.X, Shake.Y = 0, 0, 0 end
         LastMain = UIOpen and M or nil
     end
+    -- ======================================================================
+    -- Animal companions: cats, dogs, rabbits and turtles that bond to a mascot,
+    -- wander near their owner, and are delivered by a stork when first spawned.
+    -- No atlas art exists for animals, so they are drawn as small procedural
+    -- sprites (rounded Frames) tinted by species + variant.
+    -- ======================================================================
+    local function Col(R, G, B) return Color3.fromRGB(R, G, B) end
+    local MAX_ANIMALS = 3
+    Shared.Animals = Shared.Animals or {}
+    Shared.Storks = Shared.Storks or {}
+
+    -- variant -> {Main, Belly, Ear, Paw, Nose}
+    local AnimalColors = {
+        Cat = {
+            Black  = {Col(44,44,50),   Col(232,232,238), Col(64,58,64),   Col(236,236,240), Col(240,150,170)},
+            Orange = {Col(226,138,54),  Col(250,230,200), Col(206,118,42), Col(250,230,200), Col(238,150,160)},
+            Gray   = {Col(140,146,156), Col(226,230,236), Col(120,126,138),Col(226,230,236), Col(236,150,165)},
+            White  = {Col(238,238,242), Col(252,252,255), Col(222,210,214),Col(248,236,238), Col(240,150,165)},
+            Brown  = {Col(120,84,56),   Col(214,188,160), Col(98,68,46),   Col(214,188,160), Col(230,150,150)},
+        },
+        Dog = {
+            Brown   = {Col(150,104,62),  Col(222,196,164), Col(124,84,48),  Col(210,186,156), Col(60,52,48)},
+            Black   = {Col(58,56,62),    Col(210,210,216), Col(44,42,48),   Col(70,66,70),    Col(50,46,48)},
+            Golden  = {Col(222,180,110), Col(246,226,186), Col(198,156,92), Col(240,222,184), Col(70,56,50)},
+            White   = {Col(238,236,236), Col(252,252,252), Col(214,208,206),Col(244,240,238), Col(70,60,58)},
+            Spotted = {Col(238,236,236), Col(252,252,252), Col(70,66,70),   Col(244,240,238), Col(60,54,54)},
+        },
+        Rabbit = {
+            White = {Col(244,242,246), Col(254,254,255), Col(236,214,220), Col(248,240,242), Col(240,150,170)},
+            Gray  = {Col(150,154,162), Col(226,230,236), Col(128,132,142), Col(226,230,236), Col(236,150,165)},
+            Brown = {Col(150,112,78),  Col(224,200,172), Col(126,92,62),   Col(214,190,162), Col(228,150,150)},
+            Black = {Col(60,58,64),    Col(214,214,220), Col(46,44,50),    Col(76,72,76),    Col(236,150,165)},
+        },
+        Turtle = {
+            Green = {Col(96,160,88),  Col(206,220,150), Col(78,134,72),  Col(120,176,104), Col(70,62,50)},
+            Olive = {Col(126,138,74), Col(210,214,160), Col(104,114,58), Col(146,156,96),  Col(70,62,50)},
+        },
+    }
+    local AnimalSpec = {
+        Cat    = {W=50, H=32, Speed=46, Ears="point", Tail="long",  Wander=150, Puff=false},
+        Dog    = {W=60, H=40, Speed=54, Ears="flop",  Tail="short", Wander=175, Puff=false},
+        Rabbit = {W=38, H=38, Speed=110,Ears="tall",  Tail="puff",  Wander=150, Hop=true},
+        Turtle = {W=50, H=24, Speed=15, Ears="none",  Tail="tiny",  Wander=80,  Shell=true, Slow=true},
+    }
+    local AnimalSpecies = {"Cat", "Dog", "Rabbit", "Turtle"}
+    -- Exclusive coats, kept separate so they never show in the normal variant list
+    local ExclusiveColors = {
+        Cat = { Tuxedo = {Col(40,40,46), Col(246,246,248), Col(54,50,56), Col(248,248,250), Col(236,150,170)} },
+        Dog = { Tuxedo = {Col(48,46,52), Col(244,244,246), Col(40,38,44), Col(246,246,248), Col(54,50,52)} },
+    }
+    local function AnimalVariants(Species)
+        local Out = {}
+        for Name in pairs(AnimalColors[Species] or {}) do Out[#Out+1] = Name end
+        table.sort(Out)
+        return Out
+    end
+
+    local function RoundFrame(Parent, Z, Round)
+        local F = Instance.new("Frame")
+        F.AnchorPoint = Vector2.new(0.5, 0.5)
+        F.BorderSizePixel = 0
+        F.ZIndex = Z
+        local Corner = Instance.new("UICorner")
+        Corner.CornerRadius = UDim.new(Round or 0.5, 0)
+        Corner.Parent = F
+        F.Parent = Parent
+        return F
+    end
+
+    -- Build the parts once. Positions (scale) are filled in each frame by DrawAnimal.
+    local function BuildAnimal(A)
+        local Pal = (AnimalColors[A.Species] and AnimalColors[A.Species][A.Variant])
+            or (ExclusiveColors[A.Species] and ExclusiveColors[A.Species][A.Variant])
+            or select(2, next(AnimalColors[A.Species] or AnimalColors.Cat))
+        A.Pal = Pal
+        local Spec = AnimalSpec[A.Species]
+        local Box = Instance.new("TextButton")
+        Box.Name = "MascotAnimal"
+        Box.Text = ""
+        Box.AutoButtonColor = false
+        Box.BackgroundTransparency = 1
+        Box.BorderSizePixel = 0
+        Box.AnchorPoint = Vector2.new(0.5, 1)
+        Box.ZIndex = 14
+        Box.Active = true
+        Box.Parent = ScreenGui
+        A.Gui = Box
+        local P = {}
+        A.Parts = P
+        -- draw order: tail, legs, body, shell, head, ears, eyes
+        P.Tail = RoundFrame(Box, 14, 0.5); P.Tail.BackgroundColor3 = Pal[1]
+        P.Legs = {}
+        for I = 1, 4 do local L = RoundFrame(Box, 14, 0.5); L.BackgroundColor3 = Pal[4]; P.Legs[I] = L end
+        P.Body = RoundFrame(Box, 15, 0.5); P.Body.BackgroundColor3 = Pal[1]
+        P.Belly = RoundFrame(Box, 15, 0.5); P.Belly.BackgroundColor3 = Pal[2]
+        if Spec.Shell then P.Shell = RoundFrame(Box, 16, 0.5); P.Shell.BackgroundColor3 = Pal[3] end
+        P.Head = RoundFrame(Box, 17, 0.5); P.Head.BackgroundColor3 = Pal[1]
+        P.Muzzle = RoundFrame(Box, 18, 0.5); P.Muzzle.BackgroundColor3 = Pal[2]
+        if Spec.Ears ~= "none" then
+            P.Ear1 = RoundFrame(Box, 16, Spec.Ears == "tall" and 0.4 or 0.5); P.Ear1.BackgroundColor3 = Pal[3]
+            P.Ear2 = RoundFrame(Box, 16, Spec.Ears == "tall" and 0.4 or 0.5); P.Ear2.BackgroundColor3 = Pal[3]
+            if Spec.Ears == "point" then P.Ear1.Rotation, P.Ear2.Rotation = -18, 18 end
+        end
+        P.Eye1 = RoundFrame(Box, 19, 0.5); P.Eye1.BackgroundColor3 = Col(30,30,34)
+        P.Eye2 = RoundFrame(Box, 19, 0.5); P.Eye2.BackgroundColor3 = Col(30,30,34)
+        P.Nose = RoundFrame(Box, 19, 0.5); P.Nose.BackgroundColor3 = Pal[5]
+        -- Spotted dog: a couple of patches
+        if A.Species == "Dog" and A.Variant == "Spotted" then
+            P.Spot1 = RoundFrame(Box, 16, 0.5); P.Spot1.BackgroundColor3 = Pal[3]
+            P.Spot2 = RoundFrame(Box, 16, 0.5); P.Spot2.BackgroundColor3 = Pal[3]
+        end
+        A.OneEye = A.OneEye == true
+    end
+
+    local function SetP(Gui, X, Y, W, H)
+        if not Gui then return end
+        Gui.Position = UDim2.fromScale(X, Y)
+        Gui.Size = UDim2.fromScale(W, H)
+    end
+    -- Mirror an x around the body centre for facing
+    local function FX(A, X) return A.Face == -1 and (1 - X) or X end
+
+    local function DrawAnimal(A, Root, Scale, Now)
+        local Spec = AnimalSpec[A.Species]
+        local SizeMul = A.SizeMul or 1
+        local W = Spec.W * Scale * SizeMul
+        local H = Spec.H * Scale * SizeMul
+        local Box = A.Gui
+        local Hop = A.HopY or 0
+        Box.Size = UDim2.fromOffset(math.round(W*1.8), math.round(H*2.2))
+        Box.Position = UDim2.fromOffset(math.round(A.Pos.X - Root.X), math.round(A.Pos.Y - Hop - Root.Y))
+        Box.Visible = A.Shown ~= false
+        local P = A.Parts
+        -- a gentle step cycle while moving
+        local Step = A.Moving and math.sin(A.Phase*10) or 0
+        local Lift = A.Moving and math.abs(math.sin(A.Phase*10))*0.02 or 0
+        -- body
+        SetP(P.Body, 0.5, 0.62, 0.62, 0.42)
+        SetP(P.Belly, 0.5, 0.66, 0.5, 0.3)
+        if P.Shell then SetP(P.Shell, 0.5, 0.56, 0.68, 0.46) SetP(P.Belly, 0.5, 0.7, 0.5, 0.2) end
+        -- legs
+        local LY = 0.84
+        local LW, LH = 0.1, 0.22
+        if P.Legs[1] then
+            SetP(P.Legs[1], FX(A, 0.34), LY + (Step>0 and Lift or 0), LW, LH)
+            SetP(P.Legs[2], FX(A, 0.48), LY - (Step>0 and Lift or 0), LW, LH)
+            SetP(P.Legs[3], FX(A, 0.62), LY + (Step<0 and Lift or 0), LW, LH)
+            SetP(P.Legs[4], FX(A, 0.7),  LY - (Step<0 and Lift or 0), LW, LH)
+        end
+        -- head + face toward the front (the side it faces)
+        local HeadX = FX(A, 0.74)
+        local HeadY = 0.4 - (A.Species == "Rabbit" and 0.04 or 0)
+        local HeadS = A.Species == "Dog" and 0.4 or A.Species == "Turtle" and 0.3 or 0.38
+        SetP(P.Head, HeadX, HeadY, HeadS, HeadS*1.0)
+        SetP(P.Muzzle, FX(A, 0.82), HeadY+0.08, HeadS*0.5, HeadS*0.45)
+        SetP(P.Nose, FX(A, 0.9), HeadY+0.07, 0.05, 0.045)
+        -- eyes (one eye option for the exclusive cat)
+        SetP(P.Eye1, FX(A, 0.8), HeadY-0.02, 0.055, 0.06)
+        if A.OneEye then
+            if P.Eye2 then P.Eye2.Visible = false end
+        else
+            SetP(P.Eye2, FX(A, 0.68), HeadY-0.02, 0.055, 0.06)
+        end
+        -- ears
+        if Spec.Ears == "tall" then
+            SetP(P.Ear1, FX(A, 0.78), HeadY-0.28, 0.1, 0.34)
+            SetP(P.Ear2, FX(A, 0.68), HeadY-0.28, 0.1, 0.34)
+        elseif Spec.Ears == "flop" then
+            SetP(P.Ear1, FX(A, 0.82), HeadY+0.02, 0.12, 0.22)
+            SetP(P.Ear2, FX(A, 0.66), HeadY+0.02, 0.12, 0.22)
+        elseif Spec.Ears == "point" then
+            SetP(P.Ear1, FX(A, 0.8), HeadY-0.18, 0.12, 0.16)
+            SetP(P.Ear2, FX(A, 0.66), HeadY-0.18, 0.12, 0.16)
+        end
+        -- tail
+        if Spec.Tail == "long" then
+            SetP(P.Tail, FX(A, 0.2), 0.5 + math.sin(Now*4)*0.03, 0.14, 0.3); P.Tail.Rotation = (A.Face==-1 and -1 or 1)*(20+math.sin(Now*4)*8)
+        elseif Spec.Tail == "short" then
+            SetP(P.Tail, FX(A, 0.26), 0.52, 0.12, 0.14); P.Tail.Rotation = (A.Face==-1 and -1 or 1)*35
+        elseif Spec.Tail == "puff" then
+            SetP(P.Tail, FX(A, 0.24), 0.62, 0.14, 0.14); P.Tail.Rotation = 0
+        else
+            SetP(P.Tail, FX(A, 0.26), 0.58, 0.08, 0.08)
+        end
+        if P.Spot1 then SetP(P.Spot1, FX(A, 0.44), 0.6, 0.18, 0.2) SetP(P.Spot2, FX(A, 0.6), 0.64, 0.14, 0.16) end
+    end
+
+    local function RemoveAnimal(A)
+        A.Gone = true
+        if A.Gui then A.Gui:Destroy() A.Gui = nil end
+        local I = table.find(Shared.Animals, A)
+        if I then table.remove(Shared.Animals, I) end
+    end
+
+    local function OwnerPet(A)
+        for _, P in ipairs(Shared.Pets) do
+            if P.Name == A.Owner and not P.S.Dead then return P end
+        end
+        return nil
+    end
+    local function AnimalCount(Name)
+        local N = 0
+        for _, A in ipairs(Shared.Animals) do if A.Owner == Name and not A.Gone then N += 1 end end
+        return N
+    end
+
+    -- Per-frame behaviour: wander near the owner, walk / hop / plod, pause, approach
+    -- What each species occasionally asks its owner for
+    local AnimalWants = {
+        Dog    = {"Cheeseburger", "Hot dog", "Toy", "Attention"},
+        Cat    = {"Cooked fish", "Raw fish", "Toy", "Attention"},
+        Rabbit = {"Toy", "Attention"},
+        Turtle = {"Attention"},
+    }
+    local function AnimalWantList(Species) return AnimalWants[Species] or {"Attention"} end
+    local WantEmoji = {
+        Attention = "\226\157\164", Toy = "\240\159\167\184",
+        ["Cheeseburger"] = "\240\159\141\148", ["Hot dog"] = "\240\159\140\173",
+        ["Cooked fish"] = "\240\159\141\162", ["Raw fish"] = "\240\159\144\159",
+    }
+    local function DrawWant(A)
+        local Show = A.Want ~= nil and A.State == "Beg" and not A.Begged and A.Shown ~= false
+        if not A.WantGui then
+            if not Show then return end
+            local L = Instance.new("TextLabel")
+            L.Name = "AnimalWant"
+            L.BackgroundTransparency = 1
+            L.Text = ""
+            L.TextScaled = true
+            L.AnchorPoint = Vector2.new(0.5, 1)
+            L.ZIndex = 21
+            L.Size = UDim2.fromScale(0.55, 0.5)
+            L.Position = UDim2.fromScale(0.5, -0.02)
+            L.Parent = A.Gui
+            A.WantGui = L
+        end
+        A.WantGui.Visible = Show
+        if Show then A.WantGui.Text = WantEmoji[A.Want] or "\226\157\147" end
+    end
+    -- The owner fetches whatever the animal asked for and hands it over
+    local function FulfillWant(A, Owner, Now)
+        A.Begged, A.StateT = true, 2
+        local Want = A.Want
+        if Owner.SetEmote then Owner.SetEmote("Wave", 1.2) end
+        if Want == "Attention" then
+            A.HopY = 12
+            Play(A.Species, 0.8, A.Gui)
+        elseif Want == "Toy" then
+            local Toy = Spawn(A.Species == "Cat" and "Rubber duck" or "Teddy bear")
+            if Toy then Toy.By = Owner.S end
+            A.HopY = 12
+        else
+            -- food: comes from the normal item spawner, so it works on any map
+            local O = Spawn(Want)
+            if O then
+                O.By = Owner.S
+                O.Inside = (A.Inside == true)
+                O.Pos = Vector2.new(A.Pos.X + A.Face*14, A.Ground - (O.H or 20)/2)
+                O.Vel = Vector2.zero
+                A.Treat, A.TreatAt = O, Now + 1.2
+            end
+            Play(A.Species, 0.8, A.Gui)
+        end
+    end
+
+    local function AnimalStep(A, D, World, Now)
+        local Owner = OwnerPet(A)
+        local Root = ScreenGui.AbsolutePosition
+        local Scale = World.Scale
+        if not Owner then
+            A.Lost = (A.Lost or 0) + D
+            A.Moving = false
+            if A.Lost > 12 then RemoveAnimal(A); return end
+            if A.Gui then A.Gui.Visible = false end
+            return
+        end
+        A.Lost = 0
+        local OS = Owner.S
+        if OS.Perch or OS.Sea or OS.Inside ~= (A.Inside == true) then
+            -- Stay on the owner's current surface line
+            A.Inside = OS.Inside == true
+        end
+        local GroundY = OS.Position.Y + OS.RY
+        A.Pos = A.Pos or Vector2.new(OS.Position.X, GroundY)
+        A.Ground = GroundY
+        local Spec = AnimalSpec[A.Species]
+
+        -- choose a goal now and then
+        A.StateT = (A.StateT or 0) - D
+        if (A.State == nil or A.StateT <= 0) and A.State ~= "Beg" then
+            if not A.Want and (not A.NextWant or Now > A.NextWant) and math.random() < 0.12 then
+                local Wants = AnimalWantList(A.Species)
+                A.Want, A.State, A.StateT, A.Begged = Wants[math.random(#Wants)], "Beg", 10, nil
+                A.NextWant = Now + Rand(45, 95)
+            end
+        end
+        if (A.State == nil or A.StateT <= 0) and A.State ~= "Beg" then
+            local R = math.random()
+            if R < 0.25 then
+                A.State, A.StateT = "Attention", Rand(1.4, 2.6)
+                A.TargetX = OS.Position.X + OS.RX*(A.Pos.X < OS.Position.X and 1 or -1)*1.2
+                if math.random() < 0.5 then Play(A.Species, 0.85, A.Gui) end
+            elseif R < 0.6 then
+                A.State, A.StateT = "Idle", Rand(1.2, 3.2)
+            else
+                A.State, A.StateT = "Wander", Rand(2, 4)
+                A.TargetX = OS.Position.X + Rand(-Spec.Wander, Spec.Wander)*Scale
+            end
+        end
+
+        if A.State == "Beg" then
+            local Speed = Spec.Speed * Scale
+            A.Moving = false
+            if not A.Begged then
+                local Tx = OS.Position.X + OS.RX*1.1*(A.Pos.X < OS.Position.X and 1 or -1)
+                local Dx = Tx - A.Pos.X
+                if math.abs(Dx) > 8*Scale then
+                    A.Face, A.Moving = Dx > 0 and 1 or -1, true
+                    A.Phase, A.HopY = (A.Phase or 0) + D, 0
+                    A.Pos = A.Pos + Vector2.new(A.Face * Speed * D, 0)
+                else
+                    A.Face = OS.Position.X >= A.Pos.X and 1 or -1
+                    if (A.StateT or 0) < 8.3 then FulfillWant(A, Owner, Now) end
+                end
+            else
+                if A.Treat and Now > (A.TreatAt or 0) then
+                    if not A.Treat.Gone then RemoveObject(A.Treat) end
+                    A.Treat, A.HopY = nil, 14*Scale
+                end
+                A.HopY = (A.HopY or 0) * math.exp(-5*D)
+                if (A.StateT or 0) <= 0 then A.Want, A.State, A.StateT, A.Begged = nil, "Idle", Rand(1,2), nil end
+            end
+            A.Pos = Vector2.new(math.clamp(A.Pos.X, OS.Position.X - Spec.Wander*1.6*Scale, OS.Position.X + Spec.Wander*1.6*Scale), GroundY)
+            A.Shown = not (not Owner.S.Ready or (OS.Inside and not World.UIOpen) or not (OS.Info and OS.Info.Visible or OS.Veil))
+            if A.Gui then DrawAnimal(A, Root, Scale, Now) DrawWant(A) end
+            return
+        end
+        local Speed = Spec.Speed * Scale
+        A.Moving = false
+        if A.State == "Wander" or A.State == "Attention" then
+            local Dx = (A.TargetX or OS.Position.X) - A.Pos.X
+            if math.abs(Dx) > 6*Scale then
+                A.Face = Dx > 0 and 1 or -1
+                A.Moving = true
+                if Spec.Hop then
+                    -- Rabbits bound: a little arc per hop, with a pause between
+                    A.HopPhase = (A.HopPhase or 0) + D* (2.4)
+                    local Cyc = A.HopPhase % 1
+                    A.HopY = math.sin(math.clamp(Cyc,0,1)*math.pi) * 16 * Scale
+                    local Advance = (Cyc < 0.5) and Speed or Speed*0.2
+                    A.Pos = A.Pos + Vector2.new(A.Face * Advance * D, 0)
+                else
+                    A.HopY = 0
+                    A.Pos = A.Pos + Vector2.new(A.Face * Speed * D, 0)
+                    A.Phase = (A.Phase or 0) + D
+                end
+            else
+                A.HopY = 0
+                if A.State == "Attention" and math.random() < D*1.5 then
+                    -- look up at the owner for a moment
+                    A.Face = OS.Position.X >= A.Pos.X and 1 or -1
+                end
+            end
+        else
+            A.HopY = (A.HopY or 0) * math.exp(-6*D)
+        end
+
+        -- keep roughly under the owner's reach so it never strays off the surface
+        local L = OS.Position.X - Spec.Wander*1.6*Scale
+        local Rr = OS.Position.X + Spec.Wander*1.6*Scale
+        A.Pos = Vector2.new(math.clamp(A.Pos.X, L, Rr), GroundY)
+
+        local Hidden2 = not Owner.S.Ready or (OS.Inside and not World.UIOpen) or not (OS.Info and OS.Info.Visible or OS.Veil)
+        A.Shown = not Hidden2
+        if A.Gui then DrawAnimal(A, Root, Scale, Now) DrawWant(A) end
+    end
+
+    -- ---- Stork delivery ----------------------------------------------------
+    local function BuildStork(K)
+        local Box = Instance.new("Frame")
+        Box.Name = "MascotStork"
+        Box.BackgroundTransparency = 1
+        Box.AnchorPoint = Vector2.new(0.5, 0.5)
+        Box.ZIndex = 22
+        Box.Parent = ScreenGui
+        K.Gui = Box
+        local P = {}
+        K.Parts = P
+        P.Body = RoundFrame(Box, 22, 0.5); P.Body.BackgroundColor3 = Col(246,246,248)
+        P.Tail = RoundFrame(Box, 22, 0.4); P.Tail.BackgroundColor3 = Col(60,58,64)
+        P.Neck = RoundFrame(Box, 22, 0.4); P.Neck.BackgroundColor3 = Col(246,246,248)
+        P.Head = RoundFrame(Box, 23, 0.5); P.Head.BackgroundColor3 = Col(246,246,248)
+        P.Beak = RoundFrame(Box, 23, 0.3); P.Beak.BackgroundColor3 = Col(232,138,60)
+        P.Wing1 = RoundFrame(Box, 24, 0.4); P.Wing1.BackgroundColor3 = Col(54,52,58)
+        P.Wing2 = RoundFrame(Box, 21, 0.4); P.Wing2.BackgroundColor3 = Col(70,68,74)
+        P.Leg = RoundFrame(Box, 21, 0.2); P.Leg.BackgroundColor3 = Col(232,138,60)
+        -- the white bag in the beak
+        P.Bag = RoundFrame(Box, 23, 0.45); P.Bag.BackgroundColor3 = Col(248,248,250)
+        return K
+    end
+    local function DrawStork(K, Root, Scale, Now, Flap)
+        local Box = K.Gui
+        local W, H = 96*Scale, 54*Scale
+        Box.Size = UDim2.fromOffset(math.round(W*1.6), math.round(H*2))
+        Box.Position = UDim2.fromOffset(math.round(K.Pos.X-Root.X), math.round(K.Pos.Y-Root.Y))
+        local F = K.Face or 1
+        local function Fx(X) return F == -1 and (1-X) or X end
+        local P = K.Parts
+        SetP(P.Body, 0.5, 0.5, 0.42, 0.3)
+        SetP(P.Tail, Fx(0.22), 0.44, 0.16, 0.16)
+        SetP(P.Neck, Fx(0.68), 0.44, 0.12, 0.16)
+        SetP(P.Head, Fx(0.78), 0.38, 0.14, 0.15)
+        SetP(P.Beak, Fx(0.9), 0.4, 0.14, 0.05)
+        SetP(P.Leg, Fx(0.4), 0.64, 0.04, 0.2)
+        local Wing = math.sin((Now)*Flap)*0.5
+        SetP(P.Wing1, 0.5, 0.42 - Wing*0.18, 0.3, 0.1 + math.abs(Wing)*0.12)
+        P.Wing1.Rotation = -Wing*34
+        SetP(P.Wing2, 0.52, 0.5 + Wing*0.1, 0.26, 0.08)
+        P.Wing2.Rotation = Wing*20
+        if K.HasBag then
+            P.Bag.Visible = true
+            SetP(P.Bag, Fx(0.96), 0.62, 0.16, 0.2)
+        else
+            P.Bag.Visible = false
+        end
+    end
+    local function StorkStep(K, D, World, Now)
+        local Root = ScreenGui.AbsolutePosition
+        local Scale = World.Scale
+        local A = K.Animal
+        local Owner = A and OwnerPet(A)
+        if not Owner then
+            if A then RemoveAnimal(A) end
+            if K.Gui then K.Gui:Destroy() end
+            local I = table.find(Shared.Storks, K); if I then table.remove(Shared.Storks, I) end
+            return
+        end
+        local OS = Owner.S
+        local Target = Vector2.new(OS.Position.X, OS.Position.Y - OS.RY - 120*Scale)
+        K.T = (K.T or 0) + D
+        local Flap = K.Phase == "Leave" and 15 or 9
+        if K.Phase == "In" then
+            local To = Target - K.Pos
+            K.Face = To.X >= 0 and 1 or -1
+            K.Pos = K.Pos + To * math.clamp(D*1.6, 0, 1)
+            if To.Magnitude < 16*Scale or K.T > 6 then K.Phase, K.T = "Drop", 0 end
+        elseif K.Phase == "Drop" then
+            -- lower the bag to the ground beside the owner
+            local Ground = OS.Position.Y + OS.RY
+            local BagX = OS.Position.X + OS.RX*0.9*(K.Face)
+            K.BagPos = K.BagPos or Vector2.new(BagX, K.Pos.Y)
+            K.BagPos = K.BagPos + Vector2.new(0, 260*Scale*D)
+            K.HasBag = false
+            if not K.BagGui then
+                K.BagGui = RoundFrame(ScreenGui, 14, 0.4)
+                K.BagGui.BackgroundColor3 = Col(248,248,250)
+                K.BagGui.AnchorPoint = Vector2.new(0.5, 1)
+            end
+            local BagS = 30*Scale
+            K.BagGui.Size = UDim2.fromOffset(math.round(BagS), math.round(BagS*1.1))
+            local BY = math.min(K.BagPos.Y, Ground)
+            K.BagGui.Position = UDim2.fromOffset(math.round(BagX-Root.X), math.round(BY-Root.Y))
+            if BY >= Ground then
+                -- bag landed: out comes the pet
+                A.Pos = Vector2.new(BagX, Ground)
+                A.Delivering = false
+                A.Shown = true
+                Shared.Poof(BagX, Ground-10*Scale, 24, A.Inside == true)
+                K.BagGui:Destroy(); K.BagGui = nil
+                K.Phase, K.T = "Leave", 0
+            end
+        elseif K.Phase == "Leave" then
+            K.Pos = K.Pos + Vector2.new(K.Face*260*Scale*D, -170*Scale*D)
+            if K.T > 3 then
+                if K.Gui then K.Gui:Destroy() end
+                local I = table.find(Shared.Storks, K); if I then table.remove(Shared.Storks, I) end
+                return
+            end
+        end
+        if K.Gui then DrawStork(K, Root, Scale, Now, Flap) end
+    end
+
+    -- ======================================================================
+    -- Hawk event: a hawk (about twice a mascot's size) swoops in, grabs one
+    -- mascot in its talons, flies it around, then releases it and leaves.
+    -- Another mascot or the player (click the hawk) can rescue mid-flight.
+    -- Procedural sprite with flapping wings. Non-graphic.
+    -- ======================================================================
+    Shared.Hawks = Shared.Hawks or {}
+
+    local function BuildHawk(K)
+        local Box = Instance.new("TextButton")
+        Box.Name = "MascotHawk"
+        Box.Text = ""
+        Box.AutoButtonColor = false
+        Box.BackgroundTransparency = 1
+        Box.BorderSizePixel = 0
+        Box.AnchorPoint = Vector2.new(0.5, 0.5)
+        Box.ZIndex = 23
+        Box.Active = true
+        Box.Parent = ScreenGui
+        K.Gui = Box
+        local P = {}
+        K.Parts = P
+        P.Tail  = RoundFrame(Box, 22, 0.3);  P.Tail.BackgroundColor3  = Col(78,66,54)
+        P.Wing2 = RoundFrame(Box, 21, 0.35); P.Wing2.BackgroundColor3 = Col(92,76,58)  -- far wing
+        P.Body  = RoundFrame(Box, 23, 0.5);  P.Body.BackgroundColor3  = Col(112,88,64)
+        P.Belly = RoundFrame(Box, 23, 0.5);  P.Belly.BackgroundColor3 = Col(216,196,166)
+        P.Head  = RoundFrame(Box, 24, 0.5);  P.Head.BackgroundColor3  = Col(120,96,70)
+        P.Beak  = RoundFrame(Box, 24, 0.25); P.Beak.BackgroundColor3  = Col(236,186,70)
+        P.Eye   = RoundFrame(Box, 25, 0.5);  P.Eye.BackgroundColor3   = Col(30,28,30)
+        P.Talon = RoundFrame(Box, 22, 0.2);  P.Talon.BackgroundColor3 = Col(236,186,70)
+        P.Wing1 = RoundFrame(Box, 25, 0.35); P.Wing1.BackgroundColor3 = Col(74,60,46)  -- near wing
+        Box.InputBegan:Connect(function(Input)
+            if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
+                K.Rescue = true
+            end
+        end)
+        return K
+    end
+
+    local function DrawHawk(K, Root, Scale, Now, Flap)
+        local Box = K.Gui
+        local S2 = K.Size or 2.0
+        local W, H = 70*Scale*S2, 44*Scale*S2
+        Box.Size = UDim2.fromOffset(math.round(W*1.7), math.round(H*2.3))
+        Box.Position = UDim2.fromOffset(math.round(K.Pos.X-Root.X), math.round(K.Pos.Y-Root.Y))
+        local F = K.Face or 1
+        local function Fx(X) return F == -1 and (1-X) or X end
+        local P = K.Parts
+        SetP(P.Body, 0.5, 0.48, 0.4, 0.26)
+        SetP(P.Belly, 0.5, 0.52, 0.3, 0.17)
+        SetP(P.Tail, Fx(0.22), 0.46, 0.18, 0.14)
+        SetP(P.Head, Fx(0.72), 0.4, 0.17, 0.2)
+        SetP(P.Beak, Fx(0.85), 0.42, 0.1, 0.06)
+        SetP(P.Eye, Fx(0.74), 0.37, 0.04, 0.045)
+        SetP(P.Talon, 0.5, 0.66, 0.12, 0.12)
+        local Wing = math.sin(Now*Flap)
+        SetP(P.Wing1, 0.52, 0.44 - Wing*0.2, 0.46, 0.12 + math.abs(Wing)*0.14)
+        P.Wing1.Rotation = -Wing*40
+        SetP(P.Wing2, 0.48, 0.5 + Wing*0.12, 0.4, 0.1 + math.abs(Wing)*0.1)
+        P.Wing2.Rotation = Wing*26
+        Box.Visible = not (K.Inside and not (Shared.Ctx and Shared.Ctx.UIOpen))
+    end
+
+    local function ReleaseCarried(K, Gentle)
+        local T = K.Target
+        if T and T.S then
+            T.S.Carried, T.S.CarryPos = nil, nil
+            T.S.Velocity = Gentle and Vector2.new(0, 60) or Vector2.new(Rand(-80,80), 120)
+            T.S.Ground = false
+            T.S.Ragdoll = math.max(T.S.Ragdoll or 0, Gentle and 0.3 or 0.6)
+            T.S.AI = {State="Idle", Timer=1.5}
+        end
+        K.Target = nil
+    end
+
+    local function HawkStep(K, D, World, Now)
+        local Root = ScreenGui.AbsolutePosition
+        local Scale = World.Scale
+        local function finish()
+            if K.Target then ReleaseCarried(K, true) end
+            if K.Gui then K.Gui:Destroy() end
+            local I = table.find(Shared.Hawks, K); if I then table.remove(Shared.Hawks, I) end
+        end
+        K.T = (K.T or 0) + D
+        if K.Rescue and (K.Phase == "Dive" or K.Phase == "Grab" or K.Phase == "Carry") then
+            if K.Target then ReleaseCarried(K, true) end
+            K.Phase, K.T, K.Flee = "Leave", 0, true
+        end
+        local M = K.Target
+        local Flap = (K.Phase == "In" or K.Phase == "Leave" or K.Phase == "Dive") and 14 or 9
+
+        if K.Phase == "In" then
+            if not M or not M.S or M.S.Dead or not M.S.Ready then finish() return end
+            local Aim = Vector2.new(M.S.Position.X, M.S.Position.Y - 150*Scale)
+            local To = Aim - K.Pos
+            K.Face = To.X >= 0 and 1 or -1
+            K.Pos = K.Pos + To*math.clamp(D*1.4, 0, 1)
+            if To.Magnitude < 24*Scale or K.T > 6 then K.Phase, K.T = "Dive", 0 end
+
+        elseif K.Phase == "Dive" then
+            if not M or not M.S or M.S.Dead then finish() return end
+            local Aim = M.S.Position - Vector2.new(0, (K.Size or 2)*20*Scale)
+            local To = Aim - K.Pos
+            K.Face = To.X >= 0 and 1 or -1
+            K.Pos = K.Pos + To*math.clamp(D*3.2, 0, 1)
+            if To.Magnitude < 22*Scale or K.T > 1.6 then
+                if M.S.Scene then pcall(EndScene, M.S.Scene) end
+                M.S.Perch, M.S.Sea, M.S.Cross, M.S.Rungs, M.S.Climb = nil, nil, nil, nil, nil
+                M.S.Carried = K
+                Play("Hawk", 1, K.Gui)
+                K.Phase, K.T, K.Dur, K.WY = "Carry", 0, Rand(7, 12), nil
+            end
+
+        elseif K.Phase == "Carry" then
+            if not M or not M.S or M.S.Dead then K.Phase, K.T = "Leave", 0
+            else
+                local Sc = World.Screen
+                if not K.WY or (Vector2.new(K.WX, K.WY) - K.Pos).Magnitude < 40*Scale then
+                    K.WX = Rand(Sc.L + 80*Scale, Sc.R - 80*Scale)
+                    local Floor = (World.M and World.M.T or Sc.T + 220) - 20*Scale
+                    K.WY = Rand(Sc.T + 40*Scale, math.max(Sc.T + 60*Scale, Floor))
+                end
+                local To = Vector2.new(K.WX, K.WY) - K.Pos
+                if To.Magnitude > 1 then
+                    K.Face = To.X >= 0 and 1 or -1
+                    K.Pos = K.Pos + To.Unit*math.min(To.Magnitude, 155*Scale*D)
+                end
+                M.S.CarryPos = Vector2.new(K.Pos.X, K.Pos.Y + (K.Size or 2)*26*Scale + M.S.RY)
+                -- a nearby free mascot can jump up and knock the hawk off if it swings low
+                for _, P in ipairs(Shared.Pets) do
+                    if P ~= M and Free(P) and math.abs(P.S.Position.X - K.Pos.X) < 42*Scale
+                        and (P.S.Position.Y - K.Pos.Y) > -14*Scale and (P.S.Position.Y - K.Pos.Y) < 70*Scale then
+                        K.Rescue = true
+                    end
+                end
+                if K.T > (K.Dur or 9) then K.Phase, K.T = "Leave", 0 end
+            end
+
+        elseif K.Phase == "Leave" then
+            if K.Target then ReleaseCarried(K, K.Flee == true) end
+            local Sc = World.Screen
+            local Dir = K.Pos.X < (Sc.L + Sc.R)/2 and -1 or 1
+            K.Face = Dir
+            K.Pos = K.Pos + Vector2.new(Dir*260*Scale*D, -150*Scale*D)
+            if K.T > 3 then finish() return end
+        end
+        K.Inside = false
+        if K.Gui then DrawHawk(K, Root, Scale, Now, Flap) end
+    end
+
+    local function TryHawk(World, Now)
+        if #Shared.Pets < 1 then return false end
+        local List = {}
+        for _, P in ipairs(Shared.Pets) do
+            if P.S.Ready and not P.S.Dead and not P.S.Carried and not P.S.Grab and not P.S.Visitor then List[#List+1] = P end
+        end
+        if #List == 0 then return false end
+        local Target = List[math.random(#List)]
+        local Sc = World.Screen
+        local FromLeft = math.random() < 0.5
+        local K = {Target=Target, Phase="In", T=0, Size=2.0, Face=FromLeft and 1 or -1,
+            Pos=Vector2.new(FromLeft and Sc.L-100 or Sc.R+100, Sc.T + Rand(20, 80))}
+        BuildHawk(K)
+        table.insert(Shared.Hawks, K)
+        return true
+    end
+
+    local function AnimalsStep(D, World, Now)
+        -- Hawk wildlife event (rare)
+        if Library.MascotHawk ~= false and #Shared.Hawks == 0 then
+            if not Shared.NextHawk then Shared.NextHawk = Now + Rand(60, 140) end
+            if Now > Shared.NextHawk then
+                Shared.NextHawk = Now + Rand(50, 100)
+                if World.UIOpen and #Shared.Pets >= 1 and math.random() < 0.35 and TryHawk(World, Now) then
+                    Shared.NextHawk = Now + Rand(260, 460)
+                end
+            end
+        end
+        for I = #Shared.Hawks, 1, -1 do
+            local OK = pcall(HawkStep, Shared.Hawks[I], D, World, Now)
+            if not OK and Shared.Hawks[I] then
+                if Shared.Hawks[I].Target and Shared.Hawks[I].Target.S then Shared.Hawks[I].Target.S.Carried = nil end
+                if Shared.Hawks[I].Gui then Shared.Hawks[I].Gui:Destroy() end
+                table.remove(Shared.Hawks, I)
+            end
+        end
+        for I = #Shared.Storks, 1, -1 do
+            local OK = pcall(StorkStep, Shared.Storks[I], D, World, Now)
+            if not OK and Shared.Storks[I] then
+                if Shared.Storks[I].Gui then Shared.Storks[I].Gui:Destroy() end
+                table.remove(Shared.Storks, I)
+            end
+        end
+        for I = #Shared.Animals, 1, -1 do
+            local A = Shared.Animals[I]
+            if not A.Delivering then
+                local OK = pcall(AnimalStep, A, D, World, Now)
+                if not OK then A.Moving = false end
+            elseif A.Gui then
+                A.Gui.Visible = false
+            end
+        end
+    end
+
+    -- Public spawn entry. Returns true, or false + reason.
+    local function SpawnAnimal(Species, Variant, OwnerName, Opts)
+        Opts = Opts or {}
+        if not AnimalSpec[Species] then return false, "Unknown animal" end
+        if not (AnimalColors[Species] and AnimalColors[Species][Variant]) and not Opts.Exclusive then
+            Variant = AnimalVariants(Species)[1]
+        end
+        -- choose the owner mascot
+        local Owner
+        if OwnerName then
+            for _, P in ipairs(Shared.Pets) do if P.Name == OwnerName and P.S.Ready then Owner = P break end end
+        end
+        if not Owner then
+            for _, P in ipairs(Shared.Pets) do if P.S.Ready and not P.S.Visitor then Owner = P break end end
+        end
+        if not Owner then return false, "No mascot to give it to" end
+        if AnimalCount(Owner.Name) >= MAX_ANIMALS then return false, Owner.Name .. " already has " .. MAX_ANIMALS .. " animals" end
+
+        local A = {Species=Species, Variant=Variant, Owner=Owner.Name, Face=1, Phase=0, HopPhase=0,
+            Inside=Owner.S.Inside == true, Delivering=true, Shown=false,
+            SizeMul = Species == "Dog" and (Opts.SizeMul or Rand(0.85, 1.2)) or (Opts.SizeMul or 1),
+            OneEye = Opts.OneEye == true, ExKey = Opts.ExKey}
+        A.Pos = Vector2.new(Owner.S.Position.X, Owner.S.Position.Y + Owner.S.RY)
+        BuildAnimal(A)
+        Library:GiveSignal(A.Gui.InputBegan:Connect(function(Input)
+            if Input.UserInputType == Enum.UserInputType.MouseButton2 then RemoveAnimal(A) end
+        end))
+        A.Gui.Visible = false
+        table.insert(Shared.Animals, A)
+
+        -- send a stork to deliver it
+        local Ctx = Shared.Ctx
+        local FromLeft = Owner.S.Position.X > (Ctx and (Ctx.Screen.L+Ctx.Screen.R)/2 or Owner.S.Position.X)
+        local StartX = Ctx and (FromLeft and Ctx.Screen.L - 80 or Ctx.Screen.R + 80) or Owner.S.Position.X
+        local StartY = (Ctx and Ctx.Screen.T or Owner.S.Position.Y) + 40
+        local K = {Animal=A, Pos=Vector2.new(StartX, StartY), Phase="In", T=0, HasBag=true, Face = FromLeft and 1 or -1}
+        BuildStork(K)
+        table.insert(Shared.Storks, K)
+        return true
+    end
+
+    -- Exact-username-gated pets. Only spawnable while that username is in the game,
+    -- and hidden from the normal dropdown (their coats live in ExclusiveColors).
+    local ExclusivePets = {
+        {Key="lvvx_cat", User="lvvx_0", Label="lvvx_0's tuxedo cat", Species="Cat", Variant="Tuxedo", OneEye=true},
+        {Key="he8_dog",  User="He8LL0", Label="He8LL0's dog", Species="Dog", Variant="Tuxedo", OnlyOne=true, SizeMul=1.08},
+    }
+    local function ExclusivePresent(User) return Players:FindFirstChild(User) ~= nil end
+    local function SpawnSpecialFor(Name)
+        if not Name then return false, "Pick a mascot first" end
+        for _, E in ipairs(ExclusivePets) do
+            if E.User == Name then return SpawnExclusive(E.Key, true) end
+        end
+        -- No special pet linked to this username: give it a random animal instead
+        local Species = AnimalSpecies[math.random(#AnimalSpecies)]
+        local Vars = AnimalVariants(Species)
+        return SpawnAnimal(Species, Vars[math.random(#Vars)], Name)
+    end
+    local function SpawnExclusive(Key, SkipPresence)
+        local Def
+        for _, E in ipairs(ExclusivePets) do if E.Key == Key then Def = E break end end
+        if not Def then return false, "Unknown pet" end
+        if not SkipPresence and not ExclusivePresent(Def.User) then return false, Def.User .. " isn't in the game" end
+        if Def.OnlyOne then
+            for _, A in ipairs(Shared.Animals) do
+                if A.ExKey == Key and not A.Gone then return false, "Only one of " .. Def.Label .. " at a time" end
+            end
+        end
+        local OwnerName
+        for _, P in ipairs(Shared.Pets) do if P.Name == Def.User then OwnerName = P.Name break end end
+        return SpawnAnimal(Def.Species, Def.Variant, OwnerName, {Exclusive=true, OneEye=Def.OneEye, SizeMul=Def.SizeMul, ExKey=Key})
+    end
+
     Library:GiveSignal(RunService.RenderStepped:Connect(function(Dt)
         if Library.Unloaded or not ScreenGui.Parent then return end
         local Now = os.clock()
@@ -19787,6 +20855,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         end
         BananaStep(D, World, Now)
         ObjectsStep(D, World, Now)
+        AnimalsStep(D, World, Now)
         CrumbStep(D)
         CloudStep(D, World)
         MoteStep(D, World)
@@ -19842,6 +20911,18 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         StartEvent = function(Kind) Shared.Wanted = {Kind=Kind, At=0, Since=os.clock()} end,
         SetObjectSize = function(Percent) Shared.ObjSize = math.clamp((tonumber(Percent) or 90)/100, 0.6, 1.3) end,
         HasSound = function(Group) return Sounds[Group] ~= nil and #Sounds[Group] > 0 end,
+        AnimalSpecies = AnimalSpecies,
+        AnimalVariants = AnimalVariants,
+        SpawnAnimal = SpawnAnimal,
+        AnimalMax = MAX_ANIMALS,
+        AnimalCount = AnimalCount,
+        SpawnExclusive = SpawnExclusive,
+        SpawnSpecialFor = SpawnSpecialFor,
+        Exclusives = ExclusivePets,
+        ExclusiveReady = function(Key)
+            for _, E in ipairs(ExclusivePets) do if E.Key == Key then return ExclusivePresent(E.User) end end
+            return false
+        end,
     }
     AddPet(nil, Player.Name, Known.Home and Known.Home.P, Known.Home and Known.Home.F)
     Save()
@@ -20959,11 +22040,20 @@ local function CreateSeasonalDecor(Main)
             end
             Put(Basin, PL, G.T, G)
             Put(Veil, PL, G.T, G)
+            -- The water lives in a sandy pit; never let a wave crest rise above the banks that hold it.
+            -- Cols[].Top and the water columns share the same local Y origin (both put at G.T), so the
+            -- sand rim just outside each side of the pool is a valid ceiling for the water surface.
+            local RestTop = -8 * Sc
+            local function BankTop(Px)
+                local Ci = math.clamp(math.floor((Px - G.L) / CW) + 1, 1, #Cols)
+                return Cols[Ci] and Cols[Ci].Top or RestTop
+            end
+            local RimTop = math.min(math.max(BankTop(PL - 2 * CW), BankTop(PR + 2 * CW)), RestTop)
             for I, Column in Water do
                 local U = (I - 0.5) / WN * 2 - 1
                 local Bottom = (4 + 16 * (1 - U ^ 4)) * Sc
                 local Swell = Column.Y + math.sin(G.Now * 1.7 + I * 0.33) * 0.9 * Sc
-                local TopY, BottomY = math.round(-8 * Sc - Swell), math.round(Bottom)
+                local TopY, BottomY = math.max(math.round(-8 * Sc - Swell), math.round(RimTop)), math.round(Bottom)
                 local X = (I - 1) * WW
                 Column.Bed.Position, Column.Bed.Size = UDim2.fromOffset(X, 0), UDim2.fromOffset(WW, BottomY + math.round(3 * Sc))
                 Column.Back.Position, Column.Back.Size = UDim2.fromOffset(X, TopY), UDim2.fromOffset(WW, math.max(1, BottomY - TopY))
@@ -26195,6 +27285,8 @@ function Library:CreateWindow(WindowInfo)
             BallAngry = Opt("MascotBallAngrySound"), FightAngry = Opt("MascotFightAngrySound"),
             Bat = Opt("MascotBatSound"), Eat = Opt("MascotEatSound"), Splash = Opt("MascotSplashSound"),
             Score = Opt("MascotScoreSound"), Snore = Opt("MascotSnoreSound"),
+            Cat = Opt("MascotCatSound"), Dog = Opt("MascotDogSound"), Rabbit = Opt("MascotRabbitSound"),
+            Turtle = Opt("MascotTurtleSound"), Hawk = Opt("MascotHawkSound"), Vomit = Opt("MascotVomitSound"),
         })
         task.spawn(function()
             repeat task.wait(0.1) until MainFrame.Visible or Library.Unloaded
