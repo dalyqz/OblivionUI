@@ -14490,6 +14490,17 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             end
             O.Art.Rotation = O.Rot
         end
+        -- Safety cap: never let an object render larger than half the screen. A bad scale (very high
+        -- DPI, a huge window) used to make furniture spawn enormous; this keeps the aspect ratio and
+        -- only touches objects that are actually oversized, so normal sizes are unchanged.
+        do
+            local Sc = Ctx.Screen
+            local MaxW, MaxH = (Sc.R-Sc.L)*0.5, (Sc.B-Sc.T)*0.5
+            if MaxW > 1 and MaxH > 1 then
+                local Over = math.max(O.W/MaxW, O.H/MaxH, 1)
+                if Over > 1 then O.W, O.H = O.W/Over, O.H/Over end
+            end
+        end
         local Kick = Def.Bounce and O.Dip or 0
         Show(O, O.Pos.X-Root.X, O.Pos.Y+Kick*2-Root.Y, O.W, O.H-Kick*3, Def.Lies and 0 or O.Rot, (S or (O.Busy and O.Busy.Playing == O)) and 16 or O.Z, Seen)
         if O.Dip then O.Dip = O.Dip > 0.02 and O.Dip*math.exp(-9*D) or nil end
