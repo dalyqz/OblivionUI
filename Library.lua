@@ -20338,7 +20338,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             local Speed = Spec.Speed * Scale
             A.Moving = false
             if not A.Begged then
-                local Tx = OS.Position.X + OS.RX*1.1*(A.Pos.X < OS.Position.X and 1 or -1)
+                local Tx = OS.Position.X + OS.RX*1.1*(A.Pos.X < OS.Position.X and -1 or 1) -- stay on his own side of the owner
                 local Dx = Tx - A.Pos.X
                 if math.abs(Dx) > 8*Scale then
                     A.Face, A.Moving = Dx > 0 and 1 or -1, true
@@ -20348,6 +20348,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
                     A.Face = OS.Position.X >= A.Pos.X and 1 or -1
                     if (A.StateT or 0) < 8.3 then FulfillWant(A, Owner, Now) end
                 end
+                if not A.Begged and (A.StateT or 0) <= 0 then A.Want, A.State, A.StateT = nil, "Idle", Rand(1,2) end -- gave up
             else
                 if A.Treat and Now > (A.TreatAt or 0) then
                     if not A.Treat.Gone then RemoveObject(A.Treat) end
@@ -20788,6 +20789,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         for _, P in ipairs(Shared.Pets) do if P.Name == User then return true end end
         return Players:FindFirstChild(User) ~= nil
     end
+    local SpawnExclusive -- defined below; declared here so SpawnSpecialFor can call it
     local function SpawnSpecialFor(Name)
         if not Name then return false, "Pick a mascot first" end
         for _, E in ipairs(ExclusivePets) do
@@ -20798,7 +20800,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         local Vars = AnimalVariants(Species)
         return SpawnAnimal(Species, Vars[math.random(#Vars)], Name)
     end
-    local function SpawnExclusive(Key, SkipPresence)
+    function SpawnExclusive(Key, SkipPresence)
         local Def
         for _, E in ipairs(ExclusivePets) do if E.Key == Key then Def = E break end end
         if not Def then return false, "Unknown pet" end
