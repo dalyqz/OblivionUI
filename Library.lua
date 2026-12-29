@@ -20070,6 +20070,13 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         F.Parent = Parent
         return F
     end
+    local function Grad(F, A, B, Rot)
+        local G = Instance.new("UIGradient")
+        G.Color = ColorSequence.new(A, B)
+        G.Rotation = Rot or 90
+        G.Parent = F
+        return G
+    end
 
     -- Build the parts once. Positions (scale) are filled in each frame by DrawAnimal.
     local function BuildAnimal(A)
@@ -20078,6 +20085,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             or select(2, next(AnimalColors[A.Species] or AnimalColors.Cat))
         A.Pal = Pal
         local Spec = AnimalSpec[A.Species]
+        local Dark = Pal[1]:Lerp(Color3.new(0,0,0), 0.24)
         local Box = Instance.new("TextButton")
         Box.Name = "MascotAnimal"
         Box.Text = ""
@@ -20091,31 +20099,43 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         A.Gui = Box
         local P = {}
         A.Parts = P
-        -- draw order: tail, legs, body, shell, head, ears, eyes
-        P.Tail = RoundFrame(Box, 14, 0.5); P.Tail.BackgroundColor3 = Pal[1]
-        P.Legs = {}
-        for I = 1, 4 do local L = RoundFrame(Box, 14, 0.5); L.BackgroundColor3 = Pal[4]; P.Legs[I] = L end
-        P.Body = RoundFrame(Box, 15, 0.5); P.Body.BackgroundColor3 = Pal[1]
-        P.Belly = RoundFrame(Box, 15, 0.5); P.Belly.BackgroundColor3 = Pal[2]
-        if Spec.Shell then P.Shell = RoundFrame(Box, 16, 0.5); P.Shell.BackgroundColor3 = Pal[3] end
-        P.Head = RoundFrame(Box, 17, 0.5); P.Head.BackgroundColor3 = Pal[1]
-        P.Muzzle = RoundFrame(Box, 18, 0.5); P.Muzzle.BackgroundColor3 = Pal[2]
+        P.LegB1 = RoundFrame(Box, 13, 0.5); P.LegB1.BackgroundColor3 = Dark
+        P.LegB2 = RoundFrame(Box, 13, 0.5); P.LegB2.BackgroundColor3 = Dark
+        P.Tail  = RoundFrame(Box, 14, 0.5); P.Tail.BackgroundColor3 = Pal[1]
+        P.Haunch = RoundFrame(Box, 15, 0.5); P.Haunch.BackgroundColor3 = Pal[1]
+        P.Leg1 = RoundFrame(Box, 16, 0.5); P.Leg1.BackgroundColor3 = Pal[4]
+        P.Leg2 = RoundFrame(Box, 16, 0.5); P.Leg2.BackgroundColor3 = Pal[4]
+        P.Body = RoundFrame(Box, 16, 0.5); P.Body.BackgroundColor3 = Pal[1]; Grad(P.Body, Pal[1], Dark, 90)
+        P.Belly = RoundFrame(Box, 17, 0.5); P.Belly.BackgroundColor3 = Pal[2]
+        if Spec.Shell then
+            P.Shell = RoundFrame(Box, 18, 0.5); P.Shell.BackgroundColor3 = Pal[3]; Grad(P.Shell, Pal[3]:Lerp(Color3.new(1,1,1), 0.16), Pal[3], 90)
+            P.ShellRim = RoundFrame(Box, 17, 0.5); P.ShellRim.BackgroundColor3 = Pal[2]
+        end
+        P.Neck = RoundFrame(Box, 17, 0.5); P.Neck.BackgroundColor3 = Pal[1]
+        P.Head = RoundFrame(Box, 19, 0.5); P.Head.BackgroundColor3 = Pal[1]; Grad(P.Head, Pal[1], Dark, 90)
+        P.Snout = RoundFrame(Box, 20, 0.5); P.Snout.BackgroundColor3 = Pal[2]
+        P.Nose = RoundFrame(Box, 21, 0.5); P.Nose.BackgroundColor3 = Pal[5]
         if Spec.Ears ~= "none" then
-            P.Ear1 = RoundFrame(Box, 16, Spec.Ears == "tall" and 0.4 or 0.5); P.Ear1.BackgroundColor3 = Pal[3]
-            P.Ear2 = RoundFrame(Box, 16, Spec.Ears == "tall" and 0.4 or 0.5); P.Ear2.BackgroundColor3 = Pal[3]
-            if Spec.Ears == "point" then P.Ear1.Rotation, P.Ear2.Rotation = -18, 18 end
+            P.Ear1 = RoundFrame(Box, 18, Spec.Ears == "tall" and 0.45 or 0.5); P.Ear1.BackgroundColor3 = Pal[3]
+            P.Ear2 = RoundFrame(Box, 18, Spec.Ears == "tall" and 0.45 or 0.5); P.Ear2.BackgroundColor3 = Pal[3]
+            P.EarIn1 = RoundFrame(Box, 19, 0.5); P.EarIn1.BackgroundColor3 = Pal[5]
+            P.EarIn2 = RoundFrame(Box, 19, 0.5); P.EarIn2.BackgroundColor3 = Pal[5]
         end
-        P.Eye1 = RoundFrame(Box, 19, 0.5); P.Eye1.BackgroundColor3 = Col(30,30,34)
-        P.Eye2 = RoundFrame(Box, 19, 0.5); P.Eye2.BackgroundColor3 = Col(30,30,34)
-        P.Nose = RoundFrame(Box, 19, 0.5); P.Nose.BackgroundColor3 = Pal[5]
-        -- Spotted dog: a couple of patches
+        P.Eye1 = RoundFrame(Box, 21, 0.5); P.Eye1.BackgroundColor3 = Color3.new(1,1,1)
+        P.Pup1 = RoundFrame(Box, 22, 0.5); P.Pup1.BackgroundColor3 = Col(28,26,30)
+        if not A.OneEye then
+            P.Eye2 = RoundFrame(Box, 21, 0.5); P.Eye2.BackgroundColor3 = Color3.new(1,1,1)
+            P.Pup2 = RoundFrame(Box, 22, 0.5); P.Pup2.BackgroundColor3 = Col(28,26,30)
+        end
+        if A.Species == "Cat" then
+            P.Wh1 = RoundFrame(Box, 21, 0); P.Wh1.BackgroundColor3 = Color3.new(1,1,1)
+            P.Wh2 = RoundFrame(Box, 21, 0); P.Wh2.BackgroundColor3 = Color3.new(1,1,1)
+        end
         if A.Species == "Dog" and A.Variant == "Spotted" then
-            P.Spot1 = RoundFrame(Box, 16, 0.5); P.Spot1.BackgroundColor3 = Pal[3]
-            P.Spot2 = RoundFrame(Box, 16, 0.5); P.Spot2.BackgroundColor3 = Pal[3]
+            P.Spot1 = RoundFrame(Box, 17, 0.5); P.Spot1.BackgroundColor3 = Pal[3]
+            P.Spot2 = RoundFrame(Box, 20, 0.5); P.Spot2.BackgroundColor3 = Pal[3]
         end
-        A.OneEye = A.OneEye == true
     end
-
     local function SetP(Gui, X, Y, W, H)
         if not Gui then return end
         Gui.Position = UDim2.fromScale(X, Y)
@@ -20123,6 +20143,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
     end
     -- Mirror an x around the body centre for facing
     local function FX(A, X) return A.Face == -1 and (1 - X) or X end
+    local function F6(A, Deg) return A.Face == -1 and -Deg or Deg end
 
     local function DrawAnimal(A, Root, Scale, Now)
         local Spec = AnimalSpec[A.Species]
@@ -20131,64 +20152,65 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         local H = Spec.H * Scale * SizeMul
         local Box = A.Gui
         local Hop = A.HopY or 0
-        Box.Size = UDim2.fromOffset(math.round(W*1.8), math.round(H*2.2))
+        Box.Size = UDim2.fromOffset(math.round(W*1.9), math.round(H*2.4))
         Box.Position = UDim2.fromOffset(math.round(A.Pos.X - Root.X), math.round(A.Pos.Y - Hop - Root.Y))
         Box.Visible = A.Shown ~= false
         local P = A.Parts
-        -- a gentle step cycle while moving
-        local Step = A.Moving and math.sin(A.Phase*10) or 0
-        local Lift = A.Moving and math.abs(math.sin(A.Phase*10))*0.02 or 0
-        -- body
-        SetP(P.Body, 0.5, 0.62, 0.62, 0.42)
-        SetP(P.Belly, 0.5, 0.66, 0.5, 0.3)
-        if P.Shell then SetP(P.Shell, 0.5, 0.56, 0.68, 0.46) SetP(P.Belly, 0.5, 0.7, 0.5, 0.2) end
-        -- legs
-        local LY = 0.84
-        local LW, LH = 0.1, 0.22
-        if P.Legs[1] then
-            SetP(P.Legs[1], FX(A, 0.34), LY + (Step>0 and Lift or 0), LW, LH)
-            SetP(P.Legs[2], FX(A, 0.48), LY - (Step>0 and Lift or 0), LW, LH)
-            SetP(P.Legs[3], FX(A, 0.62), LY + (Step<0 and Lift or 0), LW, LH)
-            SetP(P.Legs[4], FX(A, 0.7),  LY - (Step<0 and Lift or 0), LW, LH)
+        local Ph = (A.Phase or 0) * 9
+        local Gait = A.Moving and math.sin(Ph) or 0
+        local Gait2 = A.Moving and math.sin(Ph + math.pi) or 0
+        local Bob = A.Moving and math.abs(math.sin(Ph)) * 0.02 or 0
+        local hz = (A.Species == "Turtle" and 0.92 or 0.86) - Bob
+        local LW = A.Species == "Turtle" and 0.09 or 0.08
+        local LH = A.Species == "Turtle" and 0.12 or 0.22
+        local LY = 0.92 - LH*0.35
+        SetP(P.LegB1, FX(A, 0.42 + Gait2*0.05), LY - math.max(0,Gait2)*0.03, LW, LH)
+        SetP(P.LegB2, FX(A, 0.64 + Gait*0.05), LY - math.max(0,Gait)*0.03, LW, LH)
+        SetP(P.Haunch, FX(A, 0.4), hz-0.3, 0.32, 0.36)
+        SetP(P.Body, 0.52, hz-0.28, 0.6, 0.38)
+        SetP(P.Belly, 0.54, hz-0.2, 0.46, 0.24)
+        if P.Shell then
+            SetP(P.Shell, 0.5, hz-0.36, 0.76, 0.52)
+            SetP(P.ShellRim, 0.5, hz-0.15, 0.78, 0.13)
+            SetP(P.Belly, 0.54, hz-0.12, 0.42, 0.12)
         end
-        -- head + face toward the front (the side it faces)
-        local HeadX = FX(A, 0.74)
-        local HeadY = 0.4 - (A.Species == "Rabbit" and 0.04 or 0)
-        local HeadS = A.Species == "Dog" and 0.4 or A.Species == "Turtle" and 0.3 or 0.38
-        SetP(P.Head, HeadX, HeadY, HeadS, HeadS*1.0)
-        SetP(P.Muzzle, FX(A, 0.82), HeadY+0.08, HeadS*0.5, HeadS*0.45)
-        SetP(P.Nose, FX(A, 0.9), HeadY+0.07, 0.05, 0.045)
-        -- eyes (one eye option for the exclusive cat)
-        SetP(P.Eye1, FX(A, 0.8), HeadY-0.02, 0.055, 0.06)
-        if A.OneEye then
-            if P.Eye2 then P.Eye2.Visible = false end
-        else
-            SetP(P.Eye2, FX(A, 0.68), HeadY-0.02, 0.055, 0.06)
+        SetP(P.Leg1, FX(A, 0.46 + Gait*0.05), LY - math.max(0,Gait)*0.03, LW, LH)
+        SetP(P.Leg2, FX(A, 0.68 + Gait2*0.05), LY - math.max(0,Gait2)*0.03, LW, LH)
+        local HeadX = FX(A, A.Species == "Turtle" and 0.82 or 0.76)
+        local HeadY = (A.Species == "Rabbit" and 0.34 or 0.4)
+        local HeadS = A.Species == "Dog" and 0.42 or A.Species == "Turtle" and 0.3 or 0.38
+        SetP(P.Neck, FX(A, 0.66), hz-0.42, 0.22, 0.3)
+        SetP(P.Head, HeadX, HeadY, HeadS, HeadS)
+        SetP(P.Snout, FX(A, 0.85), HeadY+0.07, HeadS*0.52, HeadS*0.42)
+        SetP(P.Nose, FX(A, 0.91), HeadY+0.05, 0.05, 0.045)
+        SetP(P.Eye1, FX(A, 0.8), HeadY-0.02, 0.06, 0.075)
+        SetP(P.Pup1, FX(A, 0.81), HeadY-0.012, 0.03, 0.05)
+        if P.Eye2 then
+            SetP(P.Eye2, FX(A, 0.69), HeadY-0.02, 0.06, 0.075)
+            SetP(P.Pup2, FX(A, 0.7), HeadY-0.012, 0.03, 0.05)
         end
-        -- ears
         if Spec.Ears == "tall" then
-            SetP(P.Ear1, FX(A, 0.78), HeadY-0.28, 0.1, 0.34)
-            SetP(P.Ear2, FX(A, 0.68), HeadY-0.28, 0.1, 0.34)
+            SetP(P.Ear1, FX(A, 0.8), HeadY-0.3, 0.1, 0.36); P.Ear1.Rotation = F6(A, 6);  SetP(P.EarIn1, FX(A,0.8), HeadY-0.3, 0.05, 0.26)
+            SetP(P.Ear2, FX(A, 0.68), HeadY-0.32, 0.1, 0.36); P.Ear2.Rotation = F6(A, -4); SetP(P.EarIn2, FX(A,0.68), HeadY-0.32, 0.05, 0.26)
         elseif Spec.Ears == "flop" then
-            SetP(P.Ear1, FX(A, 0.82), HeadY+0.02, 0.12, 0.22)
-            SetP(P.Ear2, FX(A, 0.66), HeadY+0.02, 0.12, 0.22)
+            SetP(P.Ear1, FX(A, 0.85), HeadY+0.05, 0.14, 0.26); SetP(P.EarIn1, FX(A,0.85), HeadY+0.07, 0.07, 0.16)
+            SetP(P.Ear2, FX(A, 0.64), HeadY+0.05, 0.14, 0.26); SetP(P.EarIn2, FX(A,0.64), HeadY+0.07, 0.07, 0.16)
         elseif Spec.Ears == "point" then
-            SetP(P.Ear1, FX(A, 0.8), HeadY-0.18, 0.12, 0.16)
-            SetP(P.Ear2, FX(A, 0.66), HeadY-0.18, 0.12, 0.16)
+            SetP(P.Ear1, FX(A, 0.82), HeadY-0.2, 0.13, 0.2); P.Ear1.Rotation = F6(A, 12);  SetP(P.EarIn1, FX(A,0.82), HeadY-0.18, 0.06, 0.1)
+            SetP(P.Ear2, FX(A, 0.68), HeadY-0.2, 0.13, 0.2); P.Ear2.Rotation = F6(A, -12); SetP(P.EarIn2, FX(A,0.68), HeadY-0.18, 0.06, 0.1)
         end
-        -- tail
+        if P.Wh1 then SetP(P.Wh1, FX(A, 0.93), HeadY+0.04, 0.18, 0.012) SetP(P.Wh2, FX(A, 0.93), HeadY+0.09, 0.18, 0.012) end
         if Spec.Tail == "long" then
-            SetP(P.Tail, FX(A, 0.2), 0.5 + math.sin(Now*4)*0.03, 0.14, 0.3); P.Tail.Rotation = (A.Face==-1 and -1 or 1)*(20+math.sin(Now*4)*8)
+            SetP(P.Tail, FX(A, 0.2), hz-0.36 + math.sin(Now*4)*0.03, 0.12, 0.34); P.Tail.Rotation = F6(A, 26 + math.sin(Now*4)*10)
         elseif Spec.Tail == "short" then
-            SetP(P.Tail, FX(A, 0.26), 0.52, 0.12, 0.14); P.Tail.Rotation = (A.Face==-1 and -1 or 1)*35
+            SetP(P.Tail, FX(A, 0.24), hz-0.3, 0.14, 0.14); P.Tail.Rotation = F6(A, 30 + (A.Moving and math.sin(Now*12)*20 or 0))
         elseif Spec.Tail == "puff" then
-            SetP(P.Tail, FX(A, 0.24), 0.62, 0.14, 0.14); P.Tail.Rotation = 0
+            SetP(P.Tail, FX(A, 0.26), hz-0.16, 0.16, 0.16)
         else
-            SetP(P.Tail, FX(A, 0.26), 0.58, 0.08, 0.08)
+            SetP(P.Tail, FX(A, 0.22), hz-0.15, 0.08, 0.08)
         end
-        if P.Spot1 then SetP(P.Spot1, FX(A, 0.44), 0.6, 0.18, 0.2) SetP(P.Spot2, FX(A, 0.6), 0.64, 0.14, 0.16) end
+        if P.Spot1 then SetP(P.Spot1, FX(A, 0.46), hz-0.24, 0.2, 0.22) SetP(P.Spot2, FX(A, 0.7), HeadY+0.02, 0.12, 0.14) end
     end
-
     local function RemoveAnimal(A)
         A.Gone = true
         if A.Gui then A.Gui:Destroy() A.Gui = nil end
@@ -20335,7 +20357,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
                 if (A.StateT or 0) <= 0 then A.Want, A.State, A.StateT, A.Begged = nil, "Idle", Rand(1,2), nil end
             end
             A.Pos = Vector2.new(math.clamp(A.Pos.X, OS.Position.X - Spec.Wander*1.6*Scale, OS.Position.X + Spec.Wander*1.6*Scale), GroundY)
-            A.Shown = not (not Owner.S.Ready or (OS.Inside and not World.UIOpen) or not (OS.Info and OS.Info.Visible or OS.Veil))
+            A.Shown = Owner.S.Ready and not Owner.S.Veil and not (OS.Inside and not World.UIOpen)
             if A.Gui then DrawAnimal(A, Root, Scale, Now) DrawWant(A) end
             return
         end
@@ -20374,8 +20396,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         local Rr = OS.Position.X + Spec.Wander*1.6*Scale
         A.Pos = Vector2.new(math.clamp(A.Pos.X, L, Rr), GroundY)
 
-        local Hidden2 = not Owner.S.Ready or (OS.Inside and not World.UIOpen) or not (OS.Info and OS.Info.Visible or OS.Veil)
-        A.Shown = not Hidden2
+        A.Shown = Owner.S.Ready and not Owner.S.Veil and not (OS.Inside and not World.UIOpen)
         if A.Gui then DrawAnimal(A, Root, Scale, Now) DrawWant(A) end
     end
 
@@ -20390,42 +20411,52 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         K.Gui = Box
         local P = {}
         K.Parts = P
-        P.Body = RoundFrame(Box, 22, 0.5); P.Body.BackgroundColor3 = Col(246,246,248)
-        P.Tail = RoundFrame(Box, 22, 0.4); P.Tail.BackgroundColor3 = Col(60,58,64)
-        P.Neck = RoundFrame(Box, 22, 0.4); P.Neck.BackgroundColor3 = Col(246,246,248)
-        P.Head = RoundFrame(Box, 23, 0.5); P.Head.BackgroundColor3 = Col(246,246,248)
-        P.Beak = RoundFrame(Box, 23, 0.3); P.Beak.BackgroundColor3 = Col(232,138,60)
-        P.Wing1 = RoundFrame(Box, 24, 0.4); P.Wing1.BackgroundColor3 = Col(54,52,58)
-        P.Wing2 = RoundFrame(Box, 21, 0.4); P.Wing2.BackgroundColor3 = Col(70,68,74)
-        P.Leg = RoundFrame(Box, 21, 0.2); P.Leg.BackgroundColor3 = Col(232,138,60)
-        -- the white bag in the beak
-        P.Bag = RoundFrame(Box, 23, 0.45); P.Bag.BackgroundColor3 = Col(248,248,250)
+        P.WingFar = RoundFrame(Box, 21, 0.4); P.WingFar.BackgroundColor3 = Col(238,238,242)
+        P.WingFarTip = RoundFrame(Box, 21, 0.3); P.WingFarTip.BackgroundColor3 = Col(54,52,58)
+        P.Tail = RoundFrame(Box, 22, 0.35); P.Tail.BackgroundColor3 = Col(60,58,64)
+        P.Body = RoundFrame(Box, 23, 0.5); P.Body.BackgroundColor3 = Col(248,248,250); Grad(P.Body, Color3.new(1,1,1), Col(214,216,224), 90)
+        P.Neck = RoundFrame(Box, 23, 0.4); P.Neck.BackgroundColor3 = Col(248,248,250)
+        P.Head = RoundFrame(Box, 24, 0.5); P.Head.BackgroundColor3 = Col(250,250,252)
+        P.Beak = RoundFrame(Box, 24, 0.25); P.Beak.BackgroundColor3 = Col(232,110,60)
+        P.Eye = RoundFrame(Box, 25, 0.5); P.Eye.BackgroundColor3 = Col(30,28,30)
+        P.Leg1 = RoundFrame(Box, 21, 0.2); P.Leg1.BackgroundColor3 = Col(226,96,70)
+        P.Leg2 = RoundFrame(Box, 21, 0.2); P.Leg2.BackgroundColor3 = Col(226,96,70)
+        P.Wing = RoundFrame(Box, 25, 0.4); P.Wing.BackgroundColor3 = Col(250,250,252)
+        P.WingTip = RoundFrame(Box, 25, 0.3); P.WingTip.BackgroundColor3 = Col(46,44,50)
+        P.String = RoundFrame(Box, 23, 0); P.String.BackgroundColor3 = Col(222,222,226)
+        P.Knot = RoundFrame(Box, 25, 0.5); P.Knot.BackgroundColor3 = Col(226,226,232)
+        P.Bag = RoundFrame(Box, 24, 0.45); P.Bag.BackgroundColor3 = Col(250,250,252); Grad(P.Bag, Color3.new(1,1,1), Col(210,210,218), 90)
         return K
     end
-    local function DrawStork(K, Root, Scale, Now, Flap)
+    local function DrawStork(K, Root, Scale, Now, Phase)
         local Box = K.Gui
-        local W, H = 96*Scale, 54*Scale
-        Box.Size = UDim2.fromOffset(math.round(W*1.6), math.round(H*2))
+        local W, H = 104*Scale, 58*Scale
+        Box.Size = UDim2.fromOffset(math.round(W*1.7), math.round(H*2.2))
         Box.Position = UDim2.fromOffset(math.round(K.Pos.X-Root.X), math.round(K.Pos.Y-Root.Y))
         local F = K.Face or 1
         local function Fx(X) return F == -1 and (1-X) or X end
         local P = K.Parts
-        SetP(P.Body, 0.5, 0.5, 0.42, 0.3)
-        SetP(P.Tail, Fx(0.22), 0.44, 0.16, 0.16)
-        SetP(P.Neck, Fx(0.68), 0.44, 0.12, 0.16)
-        SetP(P.Head, Fx(0.78), 0.38, 0.14, 0.15)
-        SetP(P.Beak, Fx(0.9), 0.4, 0.14, 0.05)
-        SetP(P.Leg, Fx(0.4), 0.64, 0.04, 0.2)
-        local Wing = math.sin((Now)*Flap)*0.5
-        SetP(P.Wing1, 0.5, 0.42 - Wing*0.18, 0.3, 0.1 + math.abs(Wing)*0.12)
-        P.Wing1.Rotation = -Wing*34
-        SetP(P.Wing2, 0.52, 0.5 + Wing*0.1, 0.26, 0.08)
-        P.Wing2.Rotation = Wing*20
+        local w = math.sin(Phase or 0)
+        local body = 0.5 - w*0.03
+        SetP(P.Body, 0.5, body, 0.42, 0.26)
+        SetP(P.Tail, Fx(0.2), body-0.01, 0.18, 0.14)
+        SetP(P.Neck, Fx(0.66), body-0.07, 0.12, 0.22)
+        SetP(P.Head, Fx(0.79), body-0.16, 0.13, 0.14)
+        SetP(P.Beak, Fx(0.92), body-0.14, 0.2, 0.05); P.Beak.Rotation = F*4
+        SetP(P.Eye, Fx(0.81), body-0.18, 0.035, 0.04)
+        SetP(P.Leg1, Fx(0.4), body+0.18, 0.028, 0.28); P.Leg1.Rotation = 9
+        SetP(P.Leg2, Fx(0.47), body+0.18, 0.028, 0.28); P.Leg2.Rotation = -3
+        SetP(P.WingFar, 0.5, body - w*0.14, 0.42, 0.1 + math.abs(w)*0.1); P.WingFar.Rotation = -w*24
+        SetP(P.WingFarTip, Fx(0.3), body - w*0.2, 0.22, 0.06); P.WingFarTip.Rotation = -w*32
+        SetP(P.Wing, 0.5, body - w*0.2, 0.46, 0.11 + math.abs(w)*0.14); P.Wing.Rotation = -w*30
+        SetP(P.WingTip, Fx(0.27), body - w*0.28, 0.24, 0.07); P.WingTip.Rotation = -w*40
         if K.HasBag then
-            P.Bag.Visible = true
-            SetP(P.Bag, Fx(0.96), 0.62, 0.16, 0.2)
+            P.String.Visible, P.Knot.Visible, P.Bag.Visible = true, true, true
+            SetP(P.String, Fx(1.0), body+0.03, 0.012, 0.13)
+            SetP(P.Knot, Fx(1.0), body+0.09, 0.08, 0.05)
+            SetP(P.Bag, Fx(1.0), body+0.21, 0.17, 0.21)
         else
-            P.Bag.Visible = false
+            P.String.Visible, P.Knot.Visible, P.Bag.Visible = false, false, false
         end
     end
     local function StorkStep(K, D, World, Now)
@@ -20442,7 +20473,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         local OS = Owner.S
         local Target = Vector2.new(OS.Position.X, OS.Position.Y - OS.RY - 120*Scale)
         K.T = (K.T or 0) + D
-        local Flap = K.Phase == "Leave" and 15 or 9
+        K.Flap = (K.Flap or 0) + D * (K.Phase == "Leave" and 11 or 7)
         if K.Phase == "In" then
             local To = Target - K.Pos
             K.Face = To.X >= 0 and 1 or -1
@@ -20481,7 +20512,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
                 return
             end
         end
-        if K.Gui then DrawStork(K, Root, Scale, Now, Flap) end
+        if K.Gui then DrawStork(K, Root, Scale, Now, K.Flap) end
     end
 
     -- ======================================================================
@@ -20506,15 +20537,25 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         K.Gui = Box
         local P = {}
         K.Parts = P
-        P.Tail  = RoundFrame(Box, 22, 0.3);  P.Tail.BackgroundColor3  = Col(78,66,54)
-        P.Wing2 = RoundFrame(Box, 21, 0.35); P.Wing2.BackgroundColor3 = Col(92,76,58)  -- far wing
-        P.Body  = RoundFrame(Box, 23, 0.5);  P.Body.BackgroundColor3  = Col(112,88,64)
-        P.Belly = RoundFrame(Box, 23, 0.5);  P.Belly.BackgroundColor3 = Col(216,196,166)
-        P.Head  = RoundFrame(Box, 24, 0.5);  P.Head.BackgroundColor3  = Col(120,96,70)
-        P.Beak  = RoundFrame(Box, 24, 0.25); P.Beak.BackgroundColor3  = Col(236,186,70)
-        P.Eye   = RoundFrame(Box, 25, 0.5);  P.Eye.BackgroundColor3   = Col(30,28,30)
-        P.Talon = RoundFrame(Box, 22, 0.2);  P.Talon.BackgroundColor3 = Col(236,186,70)
-        P.Wing1 = RoundFrame(Box, 25, 0.35); P.Wing1.BackgroundColor3 = Col(74,60,46)  -- near wing
+        P.WingF = RoundFrame(Box, 21, 0.4); P.WingF.BackgroundColor3 = Col(96,78,58)
+        P.WingFTip = RoundFrame(Box, 21, 0.25); P.WingFTip.BackgroundColor3 = Col(58,48,40)
+        P.TailFan = RoundFrame(Box, 22, 0.25); P.TailFan.BackgroundColor3 = Col(120,98,72)
+        P.TailBar = RoundFrame(Box, 22, 0.1); P.TailBar.BackgroundColor3 = Col(66,54,44)
+        P.Body = RoundFrame(Box, 23, 0.5); P.Body.BackgroundColor3 = Col(118,92,66); Grad(P.Body, Col(140,112,82), Col(96,74,54), 90)
+        P.Belly = RoundFrame(Box, 23, 0.5); P.Belly.BackgroundColor3 = Col(222,204,176)
+        P.BellyBar1 = RoundFrame(Box, 24, 0.3); P.BellyBar1.BackgroundColor3 = Col(150,120,92)
+        P.BellyBar2 = RoundFrame(Box, 24, 0.3); P.BellyBar2.BackgroundColor3 = Col(150,120,92)
+        P.Head = RoundFrame(Box, 24, 0.5); P.Head.BackgroundColor3 = Col(104,84,62)
+        P.Crown = RoundFrame(Box, 24, 0.5); P.Crown.BackgroundColor3 = Col(80,64,48)
+        P.Cere = RoundFrame(Box, 24, 0.3); P.Cere.BackgroundColor3 = Col(238,196,80)
+        P.Beak = RoundFrame(Box, 25, 0.3); P.Beak.BackgroundColor3 = Col(58,52,52)
+        P.Eye = RoundFrame(Box, 25, 0.5); P.Eye.BackgroundColor3 = Col(246,210,90)
+        P.Pupil = RoundFrame(Box, 26, 0.5); P.Pupil.BackgroundColor3 = Col(24,22,24)
+        P.Talon1 = RoundFrame(Box, 22, 0.2); P.Talon1.BackgroundColor3 = Col(238,196,80)
+        P.Talon2 = RoundFrame(Box, 22, 0.2); P.Talon2.BackgroundColor3 = Col(238,196,80)
+        P.WingA = RoundFrame(Box, 25, 0.4); P.WingA.BackgroundColor3 = Col(118,94,68)
+        P.WingB = RoundFrame(Box, 25, 0.4); P.WingB.BackgroundColor3 = Col(104,82,58)
+        P.WingTip = RoundFrame(Box, 26, 0.2); P.WingTip.BackgroundColor3 = Col(52,42,36)
         Box.InputBegan:Connect(function(Input)
             if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                 K.Rescue = true
@@ -20522,31 +20563,39 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         end)
         return K
     end
-
-    local function DrawHawk(K, Root, Scale, Now, Flap)
+    local function DrawHawk(K, Root, Scale, Now, Phase)
         local Box = K.Gui
         local S2 = K.Size or 2.0
-        local W, H = 70*Scale*S2, 44*Scale*S2
-        Box.Size = UDim2.fromOffset(math.round(W*1.7), math.round(H*2.3))
+        local W, H = 76*Scale*S2, 46*Scale*S2
+        Box.Size = UDim2.fromOffset(math.round(W*1.9), math.round(H*2.4))
         Box.Position = UDim2.fromOffset(math.round(K.Pos.X-Root.X), math.round(K.Pos.Y-Root.Y))
         local F = K.Face or 1
         local function Fx(X) return F == -1 and (1-X) or X end
         local P = K.Parts
-        SetP(P.Body, 0.5, 0.48, 0.4, 0.26)
-        SetP(P.Belly, 0.5, 0.52, 0.3, 0.17)
-        SetP(P.Tail, Fx(0.22), 0.46, 0.18, 0.14)
-        SetP(P.Head, Fx(0.72), 0.4, 0.17, 0.2)
-        SetP(P.Beak, Fx(0.85), 0.42, 0.1, 0.06)
-        SetP(P.Eye, Fx(0.74), 0.37, 0.04, 0.045)
-        SetP(P.Talon, 0.5, 0.66, 0.12, 0.12)
-        local Wing = math.sin(Now*Flap)
-        SetP(P.Wing1, 0.52, 0.44 - Wing*0.2, 0.46, 0.12 + math.abs(Wing)*0.14)
-        P.Wing1.Rotation = -Wing*40
-        SetP(P.Wing2, 0.48, 0.5 + Wing*0.12, 0.4, 0.1 + math.abs(Wing)*0.1)
-        P.Wing2.Rotation = Wing*26
+        local raw = math.sin(Phase or 0)
+        local w = math.sign(raw) * math.abs(raw)^0.8
+        local body = 0.5 - w*0.03
+        SetP(P.Body, 0.52, body, 0.42, 0.3)
+        SetP(P.Belly, 0.54, body+0.03, 0.3, 0.22)
+        SetP(P.BellyBar1, 0.54, body+0.0, 0.26, 0.03)
+        SetP(P.BellyBar2, 0.54, body+0.07, 0.24, 0.03)
+        SetP(P.TailFan, Fx(0.2), body+0.02, 0.22, 0.2)
+        SetP(P.TailBar, Fx(0.17), body+0.02, 0.06, 0.2)
+        SetP(P.Head, Fx(0.74), body-0.06, 0.2, 0.22)
+        SetP(P.Crown, Fx(0.72), body-0.12, 0.18, 0.1)
+        SetP(P.Cere, Fx(0.85), body-0.04, 0.07, 0.06)
+        SetP(P.Beak, Fx(0.9), body-0.01, 0.1, 0.09); P.Beak.Rotation = F*14
+        SetP(P.Eye, Fx(0.77), body-0.07, 0.06, 0.07)
+        SetP(P.Pupil, Fx(0.78), body-0.065, 0.03, 0.04)
+        SetP(P.Talon1, Fx(0.46), body+0.2, 0.05, 0.12)
+        SetP(P.Talon2, Fx(0.56), body+0.2, 0.05, 0.12)
+        SetP(P.WingF, 0.48, body - w*0.16, 0.4, 0.12 + math.abs(w)*0.12); P.WingF.Rotation = -w*22
+        SetP(P.WingFTip, Fx(0.26), body - w*0.26, 0.26, 0.08); P.WingFTip.Rotation = -w*30
+        SetP(P.WingA, 0.54, body - w*0.2, 0.3, 0.14 + math.abs(w)*0.12); P.WingA.Rotation = -w*20
+        SetP(P.WingB, Fx(0.34), body - w*0.26, 0.3, 0.12 + math.abs(w)*0.12); P.WingB.Rotation = -w*30
+        SetP(P.WingTip, Fx(0.2), body - w*0.32, 0.24, 0.08); P.WingTip.Rotation = -w*40
         Box.Visible = not (K.Inside and not (Shared.Ctx and Shared.Ctx.UIOpen))
     end
-
     local function ReleaseCarried(K, Gentle)
         local T = K.Target
         if T and T.S then
@@ -20573,7 +20622,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             K.Phase, K.T, K.Flee = "Leave", 0, true
         end
         local M = K.Target
-        local Flap = (K.Phase == "In" or K.Phase == "Leave" or K.Phase == "Dive") and 14 or 9
+        K.Flap = (K.Flap or 0) + D * ((K.Phase == "In" or K.Phase == "Leave" or K.Phase == "Dive") and 9 or 5)
 
         if K.Phase == "In" then
             if not M or not M.S or M.S.Dead or not M.S.Ready then finish() return end
@@ -20631,7 +20680,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             if K.T > 3 then finish() return end
         end
         K.Inside = false
-        if K.Gui then DrawHawk(K, Root, Scale, Now, Flap) end
+        if K.Gui then DrawHawk(K, Root, Scale, Now, K.Flap) end
     end
 
     local function TryHawk(World, Now)
@@ -20735,7 +20784,10 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         {Key="lvvx_cat", User="lvvx_0", Label="lvvx_0's tuxedo cat", Species="Cat", Variant="Tuxedo", OneEye=true},
         {Key="he8_dog",  User="He8LL0", Label="He8LL0's dog", Species="Dog", Variant="Tuxedo", OnlyOne=true, SizeMul=1.08},
     }
-    local function ExclusivePresent(User) return Players:FindFirstChild(User) ~= nil end
+    local function ExclusivePresent(User)
+        for _, P in ipairs(Shared.Pets) do if P.Name == User then return true end end
+        return Players:FindFirstChild(User) ~= nil
+    end
     local function SpawnSpecialFor(Name)
         if not Name then return false, "Pick a mascot first" end
         for _, E in ipairs(ExclusivePets) do
