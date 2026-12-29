@@ -13905,7 +13905,10 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             Drain={Hunger=1.2, Thirst=1, Energy=1.1, Fun=1.1, Social=0.5}, Moves={"Crossed","Stomp","Look","Crossed"}},
     }
     local DRAIN = {Hunger=1/700, Thirst=1/600, Energy=1/520, Fun=1/280, Social=1/330} -- per second, 1 is satisfied
-    local function Feed(S, Key, Amount) S.Needs[Key] = math.clamp(S.Needs[Key]+Amount, 0, 1) end
+    local function Feed(S, Key, Amount)
+        S.Needs[Key] = math.clamp(S.Needs[Key]+Amount, 0, 1)
+        if Amount and Amount >= 0.12 and S.Fear and S.Fear > 0 then S.Fear = math.max(0, S.Fear - Amount*0.6) end
+    end
     -- How strongly something that satisfies this need attracts him
     local function Pull(S, Key) return 0.4+3*(1-S.Needs[Key])^1.5 end
     local Moods = {Hunger={"Hungry","🍔"}, Thirst={"Thirsty","💧"}, Energy={"Tired","💤"}, Fun={"Bored","🎲"}, Social={"Lonely","💬"}}
@@ -13929,8 +13932,65 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         end
         if S.Sleeping then Feed(S, "Energy", T/((S.Perch and S.Perch.Seat) and 35 or 60))
         elseif S.Perch then Feed(S, "Energy", T/240) end
+        if S.Fear and S.Fear > 0 then S.Fear = math.max(0, S.Fear - T/80) end
         S.Pace = S.T.Speed*(S.Needs.Energy < 0.2 and 0.8 or 1)
     end
+
+    -- ======================================================================
+    -- Relationships: bonds built and broken through what mascots do together
+    -- Stored centrally, keyed by the pair of names, decaying toward neutral so
+    -- friendships and grudges are never permanent (forgiveness/reconciliation).
+    -- ======================================================================
+    Shared.Bonds = Shared.Bonds or {} -- [key] = {V = -1..1, Last = os.clock()}
+    local BOND_FRIEND, BOND_DISLIKE = 0.45, -0.45
+    local function BondKey(A, B)
+        if A > B then A, B = B, A end
+        return A .. "\1" .. B
+    end
+    local function BondGet(A, B)
+        if not A or not B or A == B then return 0 end
+        local E = Shared.Bonds[BondKey(A, B)]
+        return E and E.V or 0
+    end
+    local function BondAdd(A, B, Delta)
+        if not A or not B or A == B or not Delta or Delta == 0 then return end
+        local Key = BondKey(A, B)
+        local E = Shared.Bonds[Key]
+        if not E then E = {V = 0}; Shared.Bonds[Key] = E end
+        E.V = math.clamp(E.V + Delta, -1, 1)
+        E.Last = os.clock()
+    end
+    -- Drift every bond back toward 0; fully neutral in a few untouched minutes
+    local function BondDecay(Dt)
+        for Key, E in pairs(Shared.Bonds) do
+            local Step = math.min(math.abs(E.V), Dt * 0.004)
+            E.V = E.V + (E.V > 0 and -Step or Step)
+            if math.abs(E.V) < 0.02 then Shared.Bonds[Key] = nil end
+        end
+    end
+    -- Names of present pets this one likes (Want = 1) or dislikes (Want = -1)
+    local function BondList(Name, Want)
+        local Out = {}
+        for _, P in ipairs(Shared.Pets) do
+            if P.Name ~= Name then
+                local V = BondGet(Name, P.Name)
+                if (Want > 0 and V >= BOND_FRIEND) or (Want < 0 and V <= BOND_DISLIKE) then
+                    Out[#Out+1] = {P.Name, V}
+                end
+            end
+        end
+        table.sort(Out, function(a, b)
+            if Want > 0 then return a[2] > b[2] else return a[2] < b[2] end
+        end)
+        local Names = {}
+        for _, E in ipairs(Out) do Names[#Names+1] = E[1] end
+        return Names
+    end
+    -- How much each kind of scene shifts the pair's bond
+    local SCENE_BOND = {
+        Talk = 0.05, Give = 0.15, Boost = 0.11, Sand = 0.08,
+        Steal = -0.07, Argue = -0.08, Push = -0.09, Bat = -0.16,
+    }
 
     -- Everything falls with this. In space it gets weaker the higher something is, without steps.
     local function Grav(Y)
@@ -15129,6 +15189,12 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
     local function EndScene(Sc)
         if Sc.Done then return end
         Sc.Done = true
+        -- Interactions build or strain the two mascots' relationship
+        if Sc.A and Sc.B and Sc.A ~= Sc.B then
+            local Delta = SCENE_BOND[Sc.Kind]
+            if Sc.Fought then Delta = (Delta or 0) - 0.18 end
+            if Delta and Delta ~= 0 then BondAdd(Sc.A.Name, Sc.B.Name, Delta) end
+        end
         local Index = table.find(Shared.Scenes, Sc)
         if Index then table.remove(Shared.Scenes, Index) end
         Hush(Sc.Voice)
@@ -15182,6 +15248,21 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         for I = 14, 18 do
             Cloud.Parts[I] = {Gui=SeasonArt.Sprite(I%2 == 0 and "star1" or "star2", ScreenGui, 19), Star=true, Life=Rand(-0.3,0)}
         end
+        -- Arms, legs and fists that shoot out of the brawl, retract, and reappear elsewhere
+        for I = 19, 28 do
+            local Gui = Instance.new("Frame")
+            Gui.AnchorPoint = Vector2.new(0.5, 0.5)
+            Gui.BackgroundColor3 = Color3.fromRGB(245, 220, 190)
+            Gui.BorderSizePixel = 0
+            Gui.ZIndex = 20
+            Gui.Visible = false
+            local Corner = Instance.new("UICorner")
+            Corner.CornerRadius = UDim.new(1, 0)
+            Corner.Parent = Gui
+            Gui.Parent = ScreenGui
+            Cloud.Parts[I] = {Gui=Gui, Limb=true, Fist=(I%3 == 0), Who=(I%2)+1,
+                Life=Rand(-0.8,0), Max=0.4, Gap=Rand(0.15,0.7), A=Rand(0,math.pi*2), Reach=Rand(34,58), Len=44}
+        end
         for _, Part in ipairs(Cloud.Parts) do Part.Gui.Name = "MascotCloud" end
         table.insert(Clouds, Cloud)
         return Cloud
@@ -15196,6 +15277,33 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             local Grow = math.min(1, Cl.T*5)*(Cl.Fade and 1.5-0.5*Alpha or 1)
             for _, Part in ipairs(Cl.Parts) do
                 local X, Y, Size, Fade = 0, 0, 0, 1-Alpha
+                if Part.Limb then
+                    Part.Life = Part.Life - D
+                    if not Cl.Fade and Part.Life <= -(Part.Gap or 0.3) then
+                        Part.Life, Part.Max = Rand(0.2,0.4), 0.4
+                        Part.Gap = Rand(0.15,0.7)
+                        Part.A = Rand(0, math.pi*2)
+                        Part.Reach = Rand(34,58)
+                        Part.Len = Part.Fist and Rand(16,22) or Rand(30,56)
+                    end
+                    local K = (Part.Life > 0 and Part.Max) and math.sin(math.pi*math.clamp(Part.Life/Part.Max, 0, 1)) or 0
+                    local Vis = K > 0.02 and not (Cl.Inside and not Ctx.UIOpen)
+                    Part.Gui.Visible = Vis
+                    if Vis then
+                        local Ang = Part.A
+                        local Reach = (Part.Reach or 44)*K*Ctx.Scale*Grow
+                        local Px = Cl.X + math.cos(Ang)*Reach - Root.X
+                        local Py = Cl.Y + math.sin(Ang)*Reach*0.82 - Root.Y
+                        local Long = math.max(2, math.round((Part.Fist and (Part.Len or 18) or (16+(Part.Len or 44)*K))*Ctx.Scale))
+                        local Thick = math.max(2, math.round((Part.Fist and (Part.Len or 18) or 14)*Ctx.Scale))
+                        Part.Gui.Size = UDim2.fromOffset(Long, Thick)
+                        Part.Gui.Position = UDim2.fromOffset(math.round(Px), math.round(Py))
+                        Part.Gui.Rotation = math.deg(math.atan2(math.sin(Ang)*0.82, math.cos(Ang)))
+                        Part.Gui.BackgroundColor3 = (Cl.Colors and Cl.Colors[Part.Who]) or Color3.fromRGB(245,220,190)
+                        Part.Gui.BackgroundTransparency = Cl.Fade and (1-Alpha) or 0
+                    end
+                    continue
+                end
                 if Part.Star then
                     Part.Life = Part.Life - D
                     if Part.Life <= -0.12 and not Cl.Fade then
@@ -15230,6 +15338,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
     end
     local function BeginFight(Sc)
         local A, B = Sc.A.S, Sc.B.S
+        Sc.Fought = true
         Phase(Sc, "Fight")
         Sc.Len, Sc.NextHit = math.clamp(18-Sc.T, 1.6, Rand(2.6,4)), 0
         Sc.Dir = SideOf(Sc.A, Sc.B)
@@ -15241,6 +15350,12 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         Sc.Mid = (A.Position.X+B.Position.X)/2
         Sc.Cloud = NewCloud()
         Sc.Cloud.X, Sc.Cloud.Y, Sc.Cloud.Inside = Sc.Mid, (A.Position.Y+B.Position.Y)/2, A.Inside
+        local function CloudHue(Name)
+            local H = 7
+            for I = 1, #Name do H = (H*31 + string.byte(Name, I)) % 360 end
+            return Color3.fromHSV(H/360, 0.5, 0.96)
+        end
+        Sc.Cloud.Colors = {CloudHue(Sc.A.Name), CloudHue(Sc.B.Name)}
     end
     -- What each participant does this frame. Runs inside his own behaviour step.
     local function Act(Sc, P, D, Ctx)
@@ -15458,10 +15573,14 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
                 end
                 Sc.Safe = false
             elseif Sc.PT > 0.95 then
-                EndScene(Sc)
-                if A.S.Laugh then A.SetEmote("Cheer", 1.5) end
-                A.S.Laugh = nil
-                Feed(SA, "Fun", 0.3)
+                if Sc.Fight and not SA.Dead and not SB.Dead and not SA.Grab and not SB.Grab then
+                    BeginFight(Sc)
+                else
+                    EndScene(Sc)
+                    if A.S.Laugh then A.SetEmote("Cheer", 1.5) end
+                    A.S.Laugh = nil
+                    Feed(SA, "Fun", 0.3)
+                end
             end
         elseif Sc.Phase == "Hand" then
             if not Sc.Given and Sc.PT > 0.5 then
@@ -15668,7 +15787,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             for _ = 1, 4 do
                 local Try = Pairs[math.random(#Pairs)]
                 local SA = Try[1].S
-                local Score = SA.T.Social*(1.6-SA.Needs.Social)*Rand(0.5,1.5)/(1+math.abs(SA.Position.X-Try[2].S.Position.X)/500)
+                local Score = SA.T.Social*(1.6-SA.Needs.Social)*Rand(0.5,1.5)/(1+math.abs(SA.Position.X-Try[2].S.Position.X)/500)*(1+BondGet(Try[1].Name, Try[2].Name))
                 if Score > Best then Pair, Best = Try, Score end
             end
             local A, B = Pair[1], Pair[2]
@@ -15680,7 +15799,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             end
             if Kind == "Sand" then return nil end
             local Peel, Dir = BananaFor(B)
-            local Chance = (Peel and 0.5 or 0.2)*math.clamp(A.S.T.Temper, 0.35, 1.8)
+            local Chance = (Peel and 0.5 or 0.2)*math.clamp(A.S.T.Temper, 0.35, 1.8)*math.clamp(1-BondGet(A.Name, B.Name), 0.3, 1.8)
             if Kind == "Argue" or (Kind == nil and not B.S.Perch and math.random() < 0.05*(A.S.T.Temper+B.S.T.Temper)) then
                 if B.S.Perch then return nil end
                 return StartScene("Argue", A, B, {Toy=B.S.Held})
@@ -15944,6 +16063,33 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         end
     end
     Shared.EventAct = EventAct
+    -- WWE-style showdown: a mascot grabs a bat, leaps in and slams another, and it
+    -- breaks into the cartoon fight cloud. Rare, and a rival is the likeliest target.
+    local function TryShowdown()
+        if #Shared.Pets < 2 or #Shared.Scenes > 0 or Shared.Event then return false end
+        local Options = {}
+        for _, A in ipairs(Shared.Pets) do
+            for _, B in ipairs(Shared.Pets) do
+                if A ~= B and Free(A) and Free(B) and SameSurface(A, B)
+                    and not A.S.Held and not A.S.Perch and not B.S.Perch and not B.S.Held then
+                    Options[#Options+1] = {A, B, BondGet(A.Name, B.Name)}
+                end
+            end
+        end
+        if #Options == 0 then return false end
+        table.sort(Options, function(a, b) return a[3] < b[3] end) -- strongest dislike first
+        local Pick = (Options[1][3] <= -0.3 and math.random() < 0.85) and Options[1] or Options[math.random(#Options)]
+        local A, B = Pick[1], Pick[2]
+        local Bat = Spawn("Baseball bat")
+        if not Bat then return false end
+        Take(A.S, Bat)
+        A.S.AI = {State = "Scene"}
+        local Dir = B.S.Position.X >= A.S.Position.X and 1 or -1
+        pcall(function() A.Hop(360, 0) end) -- leaps in from on high
+        StartScene("Bat", A, B, {Dir = Dir, Fight = true, WWE = true})
+        return true
+    end
+
     local function EventStep(D, Now, Ctx)
         Summon(D, Now, Ctx)
         local Ev = Shared.Event
@@ -15969,6 +16115,10 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             if Ev.T >= Ev.Len or #Ev.Who == 0 then StopEvent() end
         elseif Now > Shared.NextEvent and not Shared.Wanted then
             Shared.NextEvent = Now+Rand(25,45)
+            if Library.MascotEvents and #Shared.Scenes == 0 and math.random() < 0.18 and TryShowdown() then
+                Shared.NextEvent = Now+Rand(200,360)
+                return
+            end
             if Library.MascotEvents and #Shared.Scenes == 0 then
                 local Kind = EventNames[math.random(#EventNames)]
                 if Kind == "Group nap" and (Shared.Night or 0) < 0.3 and math.random() < 0.5 then Kind = "Dance party" end
@@ -16155,6 +16305,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         Tracks = {}, AnimOK = false, WalkBlend = 0, WalkDir = 1, WalkPx = 0, Mode = nil,
         AI = {State="Idle", Timer=2}, Throws = {}, RevengeCD = 0, NextBeg = os.clock()+math.random(60,150),
         LastInteract = os.clock(), Sleeping = false, Emote = nil, Climb = nil, ClimbMoving = false,
+        Fear = 0,
         Hold = nil, Ctx = nil, OverrideId = Opts.UserId, RX = 25, RY = 36, AngryUntil = 0, SocialCD = 0,
         Needs = {}, NeedClock = 0, Pace = 1, NextThink = os.clock()+Rand(25,70), CalmT = 0, Visitor = Opts.Visitor, Favorite = Opts.Favorite,
         Scene = nil, Veil = false, Look = nil, Cross = nil, WasOpen = true, Gone = false}
@@ -16564,6 +16715,7 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         if Throw and S.Velocity.Magnitude > 650 then
             table.insert(S.Throws, Now)
             while #S.Throws > 0 and Now-S.Throws[1] > 40 do table.remove(S.Throws, 1) end
+            if #S.Throws >= 3 then S.Fear = math.min(1, (S.Fear or 0) + 0.4) end
             if #S.Throws >= 4 and Now > S.RevengeCD then
                 table.clear(S.Throws)
                 Revenge = true
@@ -17359,6 +17511,17 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
     -- What he can do beyond walking, jumping and climbing. One function per state.
     -- ======================================================================
     local States = {}
+    function States.Flee(A, D, Ctx, Now)
+        local Cursor = Vector2.new(Mouse.X, Mouse.Y)
+        local Dx = S.Position.X - Cursor.X
+        if math.abs(Dx) > 6 then A.Dir = Dx >= 0 and 1 or -1 end
+        A.Timer = A.Timer - D
+        WalkTo(S.Position.X + A.Dir*120, 1.9, D, Ctx)
+        S.Look = -A.Dir -- glancing back at what scared him
+        if A.Timer <= 0 or math.abs(S.Position.X-Cursor.X) > 170*Ctx.Scale or (S.Fear or 0) < 0.4 then
+            S.AI = {State="Idle", Timer=Rand(0.6,1.4)}
+        end
+    end
     local function Idle(Seconds) S.Mode, S.WalkPx = nil, 0 S.AI = {State="Idle", Timer=Seconds or 1} end
     local function Still() S.Mode, S.WalkPx = nil, 0 end
     -- Even a favourite gets boring after a while: for the next minute something else comes first
@@ -18132,6 +18295,18 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
             return
         end
         if A.State == "Vine" and A.Air and not S.Down and not S.Grab then return States.Vine(A, D, Ctx, Now) end
+        -- Afraid of the cursor after being thrown around repeatedly: bolt away from it
+        if (S.Fear or 0) >= 0.6 and A.State ~= "Flee" and not S.Grab and not S.Down and not S.Perch
+            and not S.Scene and not S.Sleeping and not S.Hold and Pet.Visible and Walkable() then
+            local Cursor = Vector2.new(Mouse.X, Mouse.Y)
+            if math.abs(S.Position.X-Cursor.X) < 150*Ctx.Scale and math.abs(S.Position.Y-Cursor.Y) < 150*Ctx.Scale then
+                S.AI = {State="Flee", Dir=(S.Position.X-Cursor.X) >= 0 and 1 or -1, Timer=1.2}
+                if (S.NextScreech or 0) < Now then
+                    S.NextScreech = Now + Rand(1.6,3.5)
+                    Play("Scream", 1, Pet)
+                end
+            end
+        end
         if not Walkable() then
             S.Mode, S.WalkPx = nil, 0
             if not KeepState[A.State] then
@@ -18473,10 +18648,12 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         end
 
         local St = S.AI.State
+        local Scared = (S.Fear or 0) >= 0.6 and S.AI.State == "Flee"
         local Asking = not S.Down and not Ctx.Inside and (St == "Beg" or St == "BegWalk" or St == "Ladder" or (S.Scene ~= nil and S.Scene.Kind == "Boost" and S.Scene.B == Me))
-        if Asking and not Alert then Alert = SeasonArt.Sprite("alert", ScreenGui, 17) Alert.Name = "MascotAlert" end
+        if (Asking or Scared) and not Alert then Alert = SeasonArt.Sprite("alert", ScreenGui, 17) Alert.Name = "MascotAlert" end
         if Alert then
-            Alert.Visible = Asking and Now%0.5 < 0.34
+            Alert.Visible = (Asking or Scared) and Now%0.5 < 0.34
+            SeasonArt.Tint(Alert, Scared and Color3.fromRGB(255,62,48) or Color3.new(1,1,1), 0)
             local Size = (26+3*math.sin(Now*12))*Ctx.Scale
             Alert.Size = UDim2.fromOffset(math.round(Size*0.56), math.round(Size))
             Alert.Rotation = math.sin(Now*9)*7
@@ -19591,6 +19768,19 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
                 end
             end
         end
+        -- Quietly sharing a surface slowly grows a friendship; all bonds fade
+        if Shared.Frame % 12 == 0 and #Shared.Pets > 1 then
+            local Dt = D * 12
+            BondDecay(Dt)
+            for I = 1, #Shared.Pets do
+                for J = I + 1, #Shared.Pets do
+                    local A, B = Shared.Pets[I], Shared.Pets[J]
+                    if not A.S.Scene and not B.S.Scene and Free(A) and Free(B) and SameSurface(A, B) then
+                        BondAdd(A.Name, B.Name, Dt * 0.010)
+                    end
+                end
+            end
+        end
         if Now >= Shared.NextSocial then
             local Started = #Shared.Pets > 1 and #Shared.Scenes < 2 and not Shared.Event and not Shared.Wanted and Socialise()
             Shared.NextSocial = Now + (Started and Rand(9,20) or Rand(3,7))
@@ -19642,7 +19832,11 @@ local function CreateMascots(Main, Content, Header, Rail, Config)
         Describe = function(Name)
             local P = Name and Find(Name)
             if not P then return nil end
-            return P.S.Personality .. ", " .. Mood(P.S):lower() .. ". Loves: " .. P.S.Favorite:lower()
+            local Line = P.S.Personality .. ", " .. Mood(P.S):lower() .. ". Loves: " .. P.S.Favorite:lower()
+            local Friends, Dislikes = BondList(Name, 1), BondList(Name, -1)
+            if #Friends > 0 then Line = Line .. "\nFriends: " .. table.concat(Friends, ", ") end
+            if #Dislikes > 0 then Line = Line .. "\nDislikes: " .. table.concat(Dislikes, ", ") end
+            return Line
         end,
         Events = EventNames,
         StartEvent = function(Kind) Shared.Wanted = {Kind=Kind, At=0, Since=os.clock()} end,
