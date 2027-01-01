@@ -4596,60 +4596,549 @@ do
 end
 local LastTooltipText = ""
 do
+    --// Animated backgrounds. Each one is built when it is picked and destroyed when it is not, so only the
+    --// active one costs anything. A builder returns Update(Clock, Delta, Width, Height) and Paint(A, B, Base),
+    --// where A and B are the two background colors from the settings. Everything is plain frames, no images.
+    local Rng = Random.new()
+    local White = Color3.new(1, 1, 1)
+    local Backgrounds = {}
+    Library.BackgroundNames = {
+        "None", "Aurora", "Waves", "Particles", "Starfield", "Nebula", "Galaxy", "Synthwave", "Digital rain", "Meteors", "Fireflies",
+    }
+
+    local function Make(ClassName, Parent, Properties)
+        local Object = Instance.new(ClassName)
+        Object.Name = "FxBit"
+        if Object:IsA("GuiObject") then
+            Object.BorderSizePixel = 0
+            Object.BackgroundColor3 = White
+            Object.ZIndex = 0
+        end
+        for Key, Value in Properties or {} do
+            Object[Key] = Value
+        end
+        Object.Parent = Parent
+        return Object
+    end
+
+    local function Dot(Parent, Size, Transparency)
+        local Object = Make("Frame", Parent, {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundTransparency = Transparency or 0,
+            Size = UDim2.fromOffset(Size, Size),
+        })
+        Make("UICorner", Object, { CornerRadius = UDim.new(1, 0) })
+        return Object
+    end
+
+    --// Soft light: see-through circles stacked up, so the middle is bright and the edge fades out
+    local function Weight(Spread)
+        return 0.15 + 1.7 * (1 - Spread)
+    end
+
+    local function Glow(Parent, Steps, Strength)
+        local Holder = Make("Frame", Parent, { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1 })
+        local Rings = {}
+        for Index = 1, Steps do
+            --// The outer circles are the faintest, so the light has no visible rim
+            local Spread = 1 - (Index - 1) / Steps
+            local Ring = Dot(Holder, 0, 1 - Strength / Steps * Weight(Spread))
+            Ring.Position = UDim2.fromScale(0.5, 0.5)
+            Ring.Size = UDim2.fromScale(Spread, Spread)
+            Rings[Index] = Ring
+        end
+        local Light = { Holder = Holder }
+        function Light.Color(Color)
+            for _, Ring in Rings do Ring.BackgroundColor3 = Color end
+        end
+        function Light.Power(Value)
+            for Index, Ring in Rings do
+                Ring.BackgroundTransparency = math.clamp(1 - Value / Steps * Weight(1 - (Index - 1) / Steps), 0, 1)
+            end
+        end
+        function Light.Place(X, Y, Size)
+            Holder.Position = UDim2.fromOffset(X, Y)
+            Holder.Size = UDim2.fromOffset(Size, Size)
+        end
+        return Light
+    end
+
+    local function Line(Parent, Transparency)
+        return Make("Frame", Parent, { AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = Transparency or 0 })
+    end
+
+    local function Connect(Object, X1, Y1, X2, Y2, Thickness)
+        local DX, DY = X2 - X1, Y2 - Y1
+        Object.Position = UDim2.fromOffset((X1 + X2) / 2, (Y1 + Y2) / 2)
+        Object.Size = UDim2.fromOffset(math.sqrt(DX * DX + DY * DY) + 1, Thickness)
+        Object.Rotation = math.deg(math.atan2(DY, DX))
+    end
+
+    --// A sky of small stars that twinkle on their own
+    local function Stars(Parent, Count, Bottom)
+        local List = {}
+        for Index = 1, Count do
+            List[Index] = {
+                Dot = Dot(Parent, Rng:NextInteger(1, 3), 0.5),
+                X = Rng:NextNumber(), Y = Rng:NextNumber() * (Bottom or 1),
+                Rate = Rng:NextNumber(0.6, 2.4), Phase = Rng:NextNumber(0, 6.28),
+            }
+        end
+        return function(Clock, Width, Height)
+            for _, Star in List do
+                Star.Dot.Position = UDim2.fromOffset(Star.X * Width, Star.Y * Height)
+                Star.Dot.BackgroundTransparency = 0.6 + 0.35 * math.sin(Clock * Star.Rate + Star.Phase)
+            end
+        end
+    end
+
+    local function Fade(Parent, Rotation, ...)
+        local Points = {}
+        for _, Point in { ... } do
+            table.insert(Points, NumberSequenceKeypoint.new(Point[1], Point[2]))
+        end
+        return Make("UIGradient", Parent, { Rotation = Rotation, Transparency = NumberSequence.new(Points) })
+    end
+
+    --// Curtains of northern lights that fold and sway over a starry sky
+    Backgrounds["Aurora"] = function(Layer)
+        local Twinkle = Stars(Layer, 32, 0.8)
+        local Curtains, Strips = {}, 34
+        for Index = 1, 3 do
+            local Curtain = { Strips = {}, Seed = Index * 2.1 }
+            for Strip = 1, Strips do
+                local Object = Make("Frame", Layer, { AnchorPoint = Vector2.new(0.5, 1), BackgroundTransparency = 0.5 })
+                Fade(Object, 90, { 0, 1 }, { 0.45, 0.72 }, { 0.88, 0.2 }, { 1, 1 })
+                Curtain.Strips[Strip] = Object
+            end
+            Curtains[Index] = Curtain
+        end
+        return function(Clock, _, Width, Height)
+            Twinkle(Clock, Width, Height)
+            for Index, Curtain in Curtains do
+                local Seed = Curtain.Seed
+                for Strip, Object in Curtain.Strips do
+                    local X = (Strip - 1) / (Strips - 1)
+                    local Fold = math.sin(X * 7 + Clock * 0.5 + Seed) * 0.05 + math.sin(X * 15 - Clock * 0.35 + Seed * 2) * 0.02
+                    local Foot = 0.42 + Index * 0.13 + math.sin(X * 4.2 + Clock * 0.38 + Seed) * 0.11
+                        + math.sin(X * 11 - Clock * 0.6 + Seed) * 0.035
+                    local Tall = 0.42 + 0.16 * math.sin(X * 6 - Clock * 0.45 + Seed * 3)
+                    local Bright = 0.5 + 0.5 * math.sin(X * 9 + Clock * 0.8 + Seed * 1.7)
+                    Object.Position = UDim2.fromOffset((X * 1.1 - 0.05 + Fold) * Width, Foot * Height)
+                    Object.Size = UDim2.fromOffset(Width / Strips * 2.6, Tall * Height)
+                    Object.BackgroundTransparency = 0.9 - 0.32 * Bright
+                end
+            end
+        end, function(A, B)
+            for Index, Curtain in Curtains do
+                for Strip, Object in Curtain.Strips do
+                    local Mix = math.clamp((Index - 1) / 2 * 0.7 + Strip / Strips * 0.3, 0, 1)
+                    Object.BackgroundColor3 = A:Lerp(B, Mix):Lerp(White, 0.15)
+                end
+            end
+        end, 0.16
+    end
+
+    --// Bundles of silk lines flowing through each other
+    Backgrounds["Waves"] = function(Layer)
+        local Ribbons, Segments = {}, 30
+        for Index = 1, 6 do
+            local Ribbon = {}
+            for Segment = 1, Segments do
+                Ribbon[Segment] = Line(Layer, 0.15 + Index * 0.09)
+            end
+            Ribbons[Index] = Ribbon
+        end
+        return function(Clock, _, Width, Height)
+            for Index, Ribbon in Ribbons do
+                local Lag = Index * 0.16
+                local function At(X)
+                    return Height * (0.55 + 0.17 * math.sin(X * 5 + Clock * 0.7 + Lag) * math.sin(Clock * 0.23 + Lag)
+                        + 0.1 * math.sin(X * 9 - Clock * 0.9 + Lag * 2.2) + 0.022 * (Index - 4))
+                end
+                local LastX, LastY = 0, At(0)
+                for Segment, Object in Ribbon do
+                    local X = Segment / Segments
+                    local Y = At(X)
+                    Connect(Object, LastX, LastY, X * Width, Y, Index == 1 and 3 or 2)
+                    LastX, LastY = X * Width, Y
+                end
+            end
+        end, function(A, B)
+            for Index, Ribbon in Ribbons do
+                for Segment, Object in Ribbon do
+                    Object.BackgroundColor3 = A:Lerp(B, Segment / Segments):Lerp(White, Index == 1 and 0.45 or 0.2)
+                end
+            end
+        end, 0.2
+    end
+
+    --// Drifting dots that link up when they get close, and reach for the cursor
+    Backgrounds["Particles"] = function(Layer)
+        local Points, Links = {}, {}
+        for Index = 1, 34 do
+            local Angle, Speed = Rng:NextNumber(0, 6.28), Rng:NextNumber(10, 26)
+            Points[Index] = {
+                Dot = Dot(Layer, Rng:NextInteger(3, 5), 0.15), X = Rng:NextNumber(), Y = Rng:NextNumber(),
+                VX = math.cos(Angle) * Speed, VY = math.sin(Angle) * Speed,
+            }
+        end
+        for Index = 1, 70 do
+            Links[Index] = Line(Layer, 1)
+            Links[Index].Visible = false
+        end
+        return function(_, Delta, Width, Height)
+            for _, Point in Points do
+                Point.X = (Point.X + Point.VX * Delta / Width) % 1
+                Point.Y = (Point.Y + Point.VY * Delta / Height) % 1
+                Point.Dot.Position = UDim2.fromOffset(Point.X * Width, Point.Y * Height)
+            end
+
+            local Used, Reach = 0, 105
+            local function Link(X1, Y1, X2, Y2, Range)
+                local DX, DY = X2 - X1, Y2 - Y1
+                local Distance = math.sqrt(DX * DX + DY * DY)
+                if Distance > Range or Used >= #Links then return end
+                Used += 1
+                local Object = Links[Used]
+                Connect(Object, X1, Y1, X2, Y2, 1)
+                Object.BackgroundTransparency = 0.35 + 0.65 * Distance / Range
+                Object.Visible = true
+            end
+
+            local Scale = Library.DPIScale
+            local MouseX, MouseY = (Mouse.X - Layer.AbsolutePosition.X) / Scale, (Mouse.Y - Layer.AbsolutePosition.Y) / Scale
+            local Over = MouseX > 0 and MouseY > 0 and MouseX < Width and MouseY < Height
+            for Index, Point in Points do
+                local X, Y = Point.X * Width, Point.Y * Height
+                if Over then Link(MouseX, MouseY, X, Y, 150) end
+                for Other = Index + 1, #Points do
+                    Link(X, Y, Points[Other].X * Width, Points[Other].Y * Height, Reach)
+                end
+            end
+            for Index = Used + 1, #Links do
+                Links[Index].Visible = false
+            end
+        end, function(A, B)
+            for Index, Point in Points do
+                Point.Dot.BackgroundColor3 = A:Lerp(B, Index / #Points):Lerp(White, 0.45)
+            end
+            for Index, Object in Links do
+                Object.BackgroundColor3 = A:Lerp(B, Index / #Links):Lerp(White, 0.3)
+            end
+        end, 0.22
+    end
+
+    --// Flying through space, stars stretch as they come past
+    Backgrounds["Starfield"] = function(Layer)
+        local List = {}
+        for Index = 1, 80 do
+            List[Index] = { Line = Line(Layer, 0), X = Rng:NextNumber(-1, 1), Y = Rng:NextNumber(-1, 1), Z = Rng:NextNumber(0.06, 1) }
+        end
+        return function(Clock, Delta, Width, Height)
+            local CenterX = Width * (0.5 + 0.07 * math.sin(Clock * 0.21))
+            local CenterY = Height * (0.5 + 0.07 * math.cos(Clock * 0.17))
+            local Speed = 0.2 + 0.07 * math.sin(Clock * 0.3)
+            for _, Star in List do
+                Star.Z -= Speed * Delta
+                local X, Y = Star.X / Star.Z * Width * 0.3, Star.Y / Star.Z * Height * 0.3
+                if Star.Z < 0.05 or math.abs(X) > Width * 0.7 or math.abs(Y) > Height * 0.7 then
+                    Star.X, Star.Y, Star.Z = Rng:NextNumber(-1, 1), Rng:NextNumber(-1, 1), 1
+                    X, Y = Star.X * Width * 0.3, Star.Y * Height * 0.3
+                end
+                local Near = 1 - Star.Z
+                local Tail = Star.Z + 0.015 + 0.05 * Near
+                Connect(Star.Line, CenterX + X, CenterY + Y, CenterX + X * Star.Z / Tail, CenterY + Y * Star.Z / Tail, 1 + 1.8 * Near)
+                Star.Line.BackgroundTransparency = math.clamp(1 - Near * 1.5, 0.05, 1)
+            end
+        end, function(A, B)
+            for Index, Star in List do
+                Star.Line.BackgroundColor3 = A:Lerp(B, Index / #List):Lerp(White, 0.3 + 0.6 * (Index % 3) / 2)
+            end
+        end, 0.12
+    end
+
+    --// Big clouds of light drifting around each other
+    Backgrounds["Nebula"] = function(Layer)
+        local Clouds = {}
+        for Index = 1, 6 do
+            Clouds[Index] = { Light = Glow(Layer, 20, 0.6), Seed = Index * 1.9, Size = 1 + 0.25 * (Index % 3) }
+        end
+        local Twinkle = Stars(Layer, 34)
+        return function(Clock, _, Width, Height)
+            for Index, Cloud in Clouds do
+                local Seed = Cloud.Seed
+                local X = 0.5 + 0.38 * math.sin(Clock * (0.1 + Index * 0.013) + Seed) + 0.08 * math.sin(Clock * 0.31 + Seed * 2)
+                local Y = 0.5 + 0.36 * math.cos(Clock * (0.13 - Index * 0.008) + Seed * 1.4)
+                local Size = Cloud.Size * (1 + 0.12 * math.sin(Clock * 0.4 + Seed))
+                Cloud.Light.Place(X * Width, Y * Height, Size * math.min(Width, Height))
+            end
+            Twinkle(Clock, Width, Height)
+        end, function(A, B)
+            for Index, Cloud in Clouds do
+                local Hue, Saturation, Value = A:Lerp(B, (Index - 1) / (#Clouds - 1)):ToHSV()
+                Cloud.Light.Color(Color3.fromHSV((Hue + (Index % 2 == 0 and 0.05 or -0.03)) % 1, Saturation, Value))
+            end
+        end, 0.16
+    end
+
+    --// A tilted spiral galaxy turning around a bright core
+    Backgrounds["Galaxy"] = function(Layer)
+        local Twinkle = Stars(Layer, 24)
+        local Core = Glow(Layer, 18, 1.5)
+        local List = {}
+        for Index = 1, 170 do
+            local Radius = Rng:NextNumber() ^ 0.85
+            local Arm = Index % 2 * math.pi
+            List[Index] = {
+                Dot = Dot(Layer, Rng:NextInteger(2, 4), 0.05 + 0.45 * Radius), Radius = 0.06 + Radius * 0.94,
+                Angle = Arm + Radius * 4.6 + Rng:NextNumber(-0.24, 0.24) * (1.3 - Radius), Lift = Rng:NextNumber(-0.02, 0.02),
+            }
+        end
+        return function(Clock, _, Width, Height)
+            Twinkle(Clock, Width, Height)
+            local CenterX, CenterY = Width * 0.5, Height * 0.5
+            local Reach, Tilt = Width * 0.47, -0.32
+            local Cos, Sin = math.cos(Tilt), math.sin(Tilt)
+            Core.Place(CenterX, CenterY, Height * (0.52 + 0.03 * math.sin(Clock * 1.3)))
+            for _, Star in List do
+                local Angle = Star.Angle + Clock * 0.16
+                local X = math.cos(Angle) * Star.Radius * Reach
+                local Y = math.sin(Angle) * Star.Radius * Reach * 0.48 + Star.Lift * Height
+                Star.Dot.Position = UDim2.fromOffset(CenterX + X * Cos - Y * Sin, CenterY + X * Sin + Y * Cos)
+            end
+        end, function(A, B)
+            Core.Color(A:Lerp(B, 0.5):Lerp(White, 0.25))
+            for _, Star in List do
+                Star.Dot.BackgroundColor3 = White:Lerp(B:Lerp(A, Star.Radius), 0.35 + 0.5 * Star.Radius)
+            end
+        end, 0.12
+    end
+
+    --// An eighties sun over a neon grid that rolls towards you
+    Backgrounds["Synthwave"] = function(Layer)
+        local Horizon = 0.56
+        local Twinkle = Stars(Layer, 26, Horizon - 0.06)
+        local Halo = Glow(Layer, 18, 0.8)
+        local Sun = Dot(Layer, 10, 0)
+        local SunColor = Make("UIGradient", Sun, { Rotation = 90 })
+        local Cuts = {}
+        for Index = 1, 5 do
+            Cuts[Index] = Make("Frame", Sun, { AnchorPoint = Vector2.new(0, 0.5) })
+        end
+        local Ground = Make("Frame", Layer, { Position = UDim2.fromScale(0, Horizon), Size = UDim2.fromScale(1, 1 - Horizon), ClipsDescendants = true })
+        local Spokes, Rows = {}, {}
+        for Index = 1, 19 do Spokes[Index] = Line(Ground, 0.35) end
+        for Index = 1, 11 do Rows[Index] = Make("Frame", Ground, { AnchorPoint = Vector2.new(0, 0.5) }) end
+        local Edge = Make("Frame", Layer, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, Horizon), Size = UDim2.new(1, 0, 0, 2) })
+        return function(Clock, _, Width, Height)
+            local Depth, Size = Height * (1 - Horizon), Height * 0.5
+            Twinkle(Clock, Width, Height)
+            Halo.Place(Width * 0.5, Height * (Horizon - 0.14), Size * (1.75 + 0.05 * math.sin(Clock * 1.1)))
+            Sun.Size = UDim2.fromOffset(Size, Size)
+            Sun.Position = UDim2.fromOffset(Width * 0.5, Height * (Horizon - 0.14))
+            for Index, Cut in Cuts do
+                local Step = (Index - 1 + Clock * 0.25 % 1) / #Cuts
+                Cut.Position = UDim2.fromScale(0, 0.42 + Step * 0.5)
+                Cut.Size = UDim2.new(1, 0, 0, Size * (0.008 + 0.034 * Step))
+            end
+            for Index, Object in Spokes do
+                local Offset = (Index - 10) / 9
+                Connect(Object, Width * (0.5 + Offset * 0.62), 0, Width * (0.5 + Offset * 3.4), Depth, 1)
+            end
+            for Index, Object in Rows do
+                local Step = (Index - 1 + Clock * 0.55 % 1) / #Rows
+                Object.Position = UDim2.fromOffset(0, Depth * Step ^ 2.3)
+                Object.Size = UDim2.new(1, 0, 0, 1 + 1.5 * Step)
+                Object.BackgroundTransparency = 0.75 - 0.55 * Step
+            end
+        end, function(A, B, Base)
+            Halo.Color(B)
+            local Floor = Base:Lerp(Color3.new(), 0.35)
+            SunColor.Color = ColorSequence.new(A:Lerp(White, 0.35), B:Lerp(Color3.fromRGB(255, 70, 150), 0.35))
+            for _, Cut in Cuts do Cut.BackgroundColor3 = Base:Lerp(B, 0.3) end
+            Ground.BackgroundColor3 = Floor
+            Edge.BackgroundColor3 = B:Lerp(White, 0.45)
+            for _, Object in Spokes do Object.BackgroundColor3 = A:Lerp(White, 0.1) end
+            for _, Object in Rows do Object.BackgroundColor3 = A:Lerp(B, 0.5):Lerp(White, 0.15) end
+        end, 0.2
+    end
+
+    --// Columns of falling code with bright heads
+    Backgrounds["Digital rain"] = function(Layer)
+        local Glyphs = "01ABCDEF23456789<>/*+=#$%&{}[]"
+        local function Glyph()
+            local Index = Rng:NextInteger(1, #Glyphs)
+            return Glyphs:sub(Index, Index)
+        end
+        local Columns, Count, Length, Row = {}, 26, 15, 14
+        for Index = 1, Count do
+            local Letters = {}
+            for Spot = 1, Length do Letters[Spot] = Glyph() end
+            local Label = Make("TextLabel", Layer, {
+                AnchorPoint = Vector2.new(0.5, 1), BackgroundTransparency = 1, Font = Enum.Font.Code, LineHeight = 1,
+                Size = UDim2.fromOffset(16, Row * Length), Text = table.concat(Letters, "\n"), TextSize = Row,
+                TextYAlignment = Enum.TextYAlignment.Bottom,
+            })
+            Fade(Label, 90, { 0, 1 }, { 0.6, 0.6 }, { 1, 0.1 })
+            local Head = Make("TextLabel", Layer, {
+                AnchorPoint = Vector2.new(0.5, 1), BackgroundTransparency = 1, Font = Enum.Font.Code,
+                Size = UDim2.fromOffset(16, Row), Text = Glyph(), TextSize = Row, TextColor3 = White,
+                TextYAlignment = Enum.TextYAlignment.Bottom,
+            })
+            Columns[Index] = {
+                Label = Label, Head = Head, Letters = Letters, Y = Rng:NextNumber(-0.3, 1.6),
+                Speed = Rng:NextNumber(0.12, 0.34), Next = Rng:NextNumber(0, 0.3),
+            }
+        end
+        return function(Clock, Delta, Width, Height)
+            for Index, Column in Columns do
+                Column.Y += Column.Speed * Delta
+                if (Column.Y * Height) - Row * Length > Height then
+                    Column.Y, Column.Speed = Rng:NextNumber(-0.25, 0), Rng:NextNumber(0.12, 0.34)
+                end
+                local X, Y = (Index - 0.5) / Count * Width, math.floor(Column.Y * Height / Row) * Row
+                Column.Label.Position = UDim2.fromOffset(X, Y)
+                Column.Head.Position = UDim2.fromOffset(X, Y + Row)
+                if Clock > Column.Next then
+                    Column.Next = Clock + Rng:NextNumber(0.08, 0.3)
+                    Column.Letters[Rng:NextInteger(1, Length)] = Glyph()
+                    Column.Label.Text = table.concat(Column.Letters, "\n")
+                    Column.Head.Text = Glyph()
+                end
+            end
+        end, function(A, B)
+            for Index, Column in Columns do
+                Column.Label.TextColor3 = A:Lerp(B, Index / Count):Lerp(White, 0.2)
+            end
+        end, 0.1
+    end
+
+    --// Shooting stars across a night sky
+    Backgrounds["Meteors"] = function(Layer)
+        local Twinkle = Stars(Layer, 46)
+        local Moonlight = Glow(Layer, 20, 0.45)
+        local List = {}
+        local function Launch(Meteor, Wait)
+            Meteor.X, Meteor.Y = Rng:NextNumber(0.15, 1.35), Rng:NextNumber(-0.35, 0.25)
+            Meteor.Speed, Meteor.Length = Rng:NextNumber(260, 560), Rng:NextNumber(70, 170)
+            Meteor.Wait, Meteor.Life = Wait, 0
+        end
+        for Index = 1, 7 do
+            local Tail = Line(Layer, 0)
+            Fade(Tail, 0, { 0, 0 }, { 0.15, 0.35 }, { 1, 1 })
+            List[Index] = { Tail = Tail, Head = Glow(Layer, 4, 1.6) }
+            Launch(List[Index], Index * 0.45)
+        end
+        local DirectionX, DirectionY = -0.86, 0.51
+        return function(Clock, Delta, Width, Height)
+            Twinkle(Clock, Width, Height)
+            Moonlight.Place(Width * 0.85, Height * 0.1, Height * 1.3)
+            for _, Meteor in List do
+                Meteor.Wait -= Delta
+                local Shown = Meteor.Wait <= 0
+                Meteor.Tail.Visible, Meteor.Head.Holder.Visible = Shown, Shown
+                if Shown then
+                    Meteor.Life += Delta
+                    local X = Meteor.X * Width + DirectionX * Meteor.Speed * Meteor.Life
+                    local Y = Meteor.Y * Height + DirectionY * Meteor.Speed * Meteor.Life
+                    Connect(Meteor.Tail, X, Y, X - DirectionX * Meteor.Length, Y - DirectionY * Meteor.Length, 2)
+                    Meteor.Head.Place(X, Y, 11)
+                    if X < -Meteor.Length or Y > Height + Meteor.Length then Launch(Meteor, Rng:NextNumber(0.2, 2.6)) end
+                end
+            end
+        end, function(A, B)
+            Moonlight.Color(B)
+            for Index, Meteor in List do
+                local Color = A:Lerp(B, Index / #List)
+                Meteor.Tail.BackgroundColor3 = Color:Lerp(White, 0.5)
+                Meteor.Head.Color(Color:Lerp(White, 0.7))
+            end
+        end, 0.22
+    end
+
+    --// Glowing fireflies wandering about, each blinking at its own pace
+    Backgrounds["Fireflies"] = function(Layer)
+        local List = {}
+        for Index = 1, 26 do
+            List[Index] = {
+                Light = Glow(Layer, 6, 1), X = Rng:NextNumber(0.05, 0.95), Y = Rng:NextNumber(0.05, 0.95),
+                Seed = Rng:NextNumber(0, 100), Size = Rng:NextNumber(16, 46), Rate = Rng:NextNumber(0.6, 1.6),
+            }
+        end
+        return function(Clock, _, Width, Height)
+            for _, Fly in List do
+                local Seed = Fly.Seed
+                local X = Fly.X + 0.07 * math.sin(Clock * 0.33 + Seed) + 0.03 * math.sin(Clock * 0.9 + Seed * 3)
+                local Y = Fly.Y + 0.08 * math.cos(Clock * 0.27 + Seed * 2) + 0.03 * math.sin(Clock * 0.7 + Seed)
+                local Blink = 0.5 + 0.5 * math.sin(Clock * Fly.Rate + Seed)
+                Fly.Light.Place(X * Width, Y * Height, Fly.Size * (0.7 + 0.3 * Blink))
+                Fly.Light.Power(0.1 + 1.5 * Blink * Blink)
+            end
+        end, function(A, B)
+            for Index, Fly in List do
+                Fly.Light.Color(A:Lerp(B, Index / #List):Lerp(White, 0.35))
+            end
+        end, 0.2
+    end
+
     function Library:SetupBackground(MainFrame)
-        local Layer = New("Frame", {
+        --// A CanvasGroup also clips to the rounded corners, a plain frame would let the drawing poke out
+        local Layer = New("CanvasGroup", {
             Name = "FxBackground",
             BackgroundColor3 = "WhiteColor",
-            ClipsDescendants = true,
             Size = UDim2.fromScale(1, 1),
             Visible = false,
             ZIndex = 0,
             Parent = MainFrame,
         })
         table.insert(Library.Corners, New("UICorner", { CornerRadius = UDim.new(0, Library.CornerRadius), Parent = Layer }))
-        local Gradient = New("UIGradient", { Parent = Layer })
+        local Gradient = New("UIGradient", { Rotation = 35, Parent = Layer })
 
-        local Dots = {}
-        local Random = Random.new()
-        for Index = 1, 30 do
-            local Size = Random:NextInteger(2, 5)
-            local Dot = New("Frame", {
-                Name = "FxDot",
-                BackgroundColor3 = "WhiteColor",
-                BackgroundTransparency = Random:NextNumber(0.3, 0.7),
-                Size = UDim2.fromOffset(Size, Size),
-                ZIndex = 0,
-                Parent = Layer,
-            })
-            New("UICorner", { CornerRadius = UDim.new(1, 0), Parent = Dot })
-            Dots[Index] = { Dot = Dot, X = Random:NextNumber(), Y = Random:NextNumber(), Speed = Random:NextNumber(0.02, 0.09) }
+        local Active, Stage, Update, Paint, Tint = nil, nil, nil, nil, 0.3
+        local Clock, Pending, Painted = 0, 0, nil
+
+        local function Build(Name)
+            if Stage then Stage:Destroy() end
+            Active, Stage, Update, Paint, Tint, Painted = Name, nil, nil, nil, 0.3, nil
+            if not Backgrounds[Name] then return end -- unknown name: just the gradient
+            Stage = Make("Frame", Layer, { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) })
+            Update, Paint, Tint = Backgrounds[Name](Stage)
         end
 
-        local Clock = 0
         Library:GiveSignal(RunService.RenderStepped:Connect(function(Delta)
             local Fx = Library.Fx
-            Layer.Visible = Fx.Background ~= "None" and not Library.FxScene and MainFrame.Visible
-            if not Layer.Visible then return end
-
-            Clock += Delta
-            local Base = Library.Scheme.BackgroundColor
-            local A, B = Base:Lerp(Fx.BackgroundA, 0.8), Base:Lerp(Fx.BackgroundB, 0.8)
-            Layer.BackgroundTransparency = Fx.Glass and Fx.GlassLevel / 15 * 0.85 or 0
-            Gradient.Color = ColorSequence.new({
-                ColorSequenceKeypoint.new(0, A),
-                ColorSequenceKeypoint.new(0.5, B),
-                ColorSequenceKeypoint.new(1, A),
-            })
-            Gradient.Rotation = Fx.Background == "Aurora" and (Clock * 25) % 360 or 20
-            Gradient.Offset = Fx.Background == "Waves" and Vector2.new(math.sin(Clock * 0.8) * 0.5, 0) or Vector2.zero
-
-            for _, Info in Dots do
-                Info.Dot.Visible = Fx.Background == "Particles"
-                if Info.Dot.Visible then
-                    Info.Y = (Info.Y - Info.Speed * Delta) % 1
-                    Info.Dot.Position = UDim2.fromScale(0.03 + Info.X * 0.94, 0.03 + Info.Y * 0.94)
-                end
+            local Wanted = Fx.Background ~= "None" and not Library.FxScene
+            Layer.Visible = Wanted and MainFrame.Visible
+            if not Wanted then
+                if Active then Build(nil) end
+                return
             end
+            if not Layer.Visible then return end
+            if Active ~= Fx.Background then Build(Fx.Background) end
+
+            --// At most 60 updates a second, 30 when the game is already struggling
+            Pending += Delta
+            if Pending < (Delta > 1 / 40 and 1 / 30 or 1 / 62) then return end
+            local Step = math.min(Pending, 0.1)
+            Pending = 0
+            Clock += Step
+
+            local Base, A, B = Library.Scheme.BackgroundColor, Fx.BackgroundA, Fx.BackgroundB
+            local Key = Base:ToHex() .. A:ToHex() .. B:ToHex()
+            if Key ~= Painted then
+                Painted = Key
+                Gradient.Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, Base:Lerp(A, Tint)),
+                    ColorSequenceKeypoint.new(0.5, Base),
+                    ColorSequenceKeypoint.new(1, Base:Lerp(B, Tint)),
+                })
+                if Paint then Paint(A, B, Base) end
+            end
+            Layer.GroupTransparency = Fx.Glass and Fx.GlassLevel / 15 * 0.85 or 0
+
+            local Size = Layer.AbsoluteSize / Library.DPIScale
+            if Update and Size.X > 1 and Size.Y > 1 then Update(Clock, Step, Size.X, Size.Y) end
         end))
     end
 end
@@ -5698,7 +6187,7 @@ do
         Add("AddToggle", "Glass", { Text = "Liquid glass" })
         Add("AddSlider", "GlassLevel", { Text = "Glass level", Min = 0, Max = 15, Rounding = 0 })
         Add("AddToggle", "Blur", { Text = "Blur behind menu" })
-        Add("AddDropdown", "Background", { Text = "Animated background", Values = { "None", "Aurora", "Waves", "Particles" } })
+        Add("AddDropdown", "Background", { Text = "Animated background", Values = Library.BackgroundNames })
         Add("AddToggle", "GradientText", { Text = "Gradient text" })
         Add("AddToggle", "GradientOutline", { Text = "Gradient outlines" })
         Color("TextA", "Text color 1")
