@@ -6367,22 +6367,21 @@ do
         Library:SyncFxControls(Key)
     end
 
-    function Library:AddExtrasSettings(Groupbox)
-        Count += 1
-        local Prefix = "Fx" .. Count .. "_"
+    --// Helpers that add a control for one entry of Library.Fx to a groupbox
+    local function Adders(Groupbox, Prefix)
+        local function Track(Key)
+            Controls[Key] = Controls[Key] or {}
+            table.insert(Controls[Key], Library.Options[Prefix .. Key] or Library.Toggles[Prefix .. Key])
+        end
 
-        local function Add(Method, Key, Info)
+        return function(Method, Key, Info)
             Info.Default = Library.Fx[Key]
             Info.Callback = function(Value)
                 Changed(Key, Value)
             end
             Groupbox[Method](Groupbox, Prefix .. Key, Info)
-
-            Controls[Key] = Controls[Key] or {}
-            table.insert(Controls[Key], Library.Options[Prefix .. Key] or Library.Toggles[Prefix .. Key])
-        end
-
-        local function Color(Key, Text)
+            Track(Key)
+        end, function(Key, Text)
             local Label = Groupbox:AddLabel(Text)
             Label:AddColorPicker(Prefix .. Key, {
                 Default = Library.Fx[Key],
@@ -6390,10 +6389,47 @@ do
                     Changed(Key, Value)
                 end,
             })
-            Controls[Key] = Controls[Key] or {}
-            table.insert(Controls[Key], Library.Options[Prefix .. Key])
+            Track(Key)
             return Label
         end
+    end
+
+    --// The animated background with all of its colors. Call it before ThemeManager:ApplyToTab to put it in a
+    --// groupbox of your own, otherwise AddExtrasSettings adds it. The option names are the same either way.
+    function Library:AddBackgroundSettings(Groupbox, Prefix)
+        Library.HasBackgroundSettings = true
+        local Add, Color = Adders(Groupbox, Prefix or "Fx1_")
+        local Defaults = { BackgroundA = Library.Fx.BackgroundA, BackgroundB = Library.Fx.BackgroundB }
+        for _, Colors in Library.BackgroundColors do
+            for _, Info in Colors do Defaults[Info[1]] = Library.Fx[Info[1]] end
+        end
+
+        Add("AddDropdown", "Background", { Text = "Animated background", Values = Library.BackgroundNames })
+        Color("BackgroundA", "Background color 1")
+        Color("BackgroundB", "Background color 2")
+        for _, Name in Library.BackgroundNames do
+            for _, Info in Library.BackgroundColors[Name] or {} do
+                table.insert(BackgroundRows, { Background = Name, Label = Color(Info[1], Info[2]) })
+            end
+        end
+        RefreshBackgroundRows()
+        Groupbox:AddButton({
+            Text = "Reset colors to default",
+            Tooltip = "Resets background color 1 and 2, and the colors of the background that is selected",
+            Func = function()
+                Changed("BackgroundA", Defaults.BackgroundA)
+                Changed("BackgroundB", Defaults.BackgroundB)
+                for _, Info in Library.BackgroundColors[Library.Fx.Background] or {} do
+                    Changed(Info[1], Defaults[Info[1]])
+                end
+            end,
+        })
+    end
+
+    function Library:AddExtrasSettings(Groupbox)
+        Count += 1
+        local Prefix = "Fx" .. Count .. "_"
+        local Add, Color = Adders(Groupbox, Prefix)
 
         Add("AddDropdown", "TabMode", { Text = "Tab bar position", Values = { "Left", "Top", "Floating" } })
         Add("AddDropdown", "Sound", { Text = "Tab switch sound", Values = { "None", "Click", "Switch", "Ping", "Custom" } })
@@ -6403,21 +6439,13 @@ do
         Add("AddToggle", "Glass", { Text = "Liquid glass" })
         Add("AddSlider", "GlassLevel", { Text = "Glass level", Min = 0, Max = 15, Rounding = 0 })
         Add("AddToggle", "Blur", { Text = "Blur behind menu" })
-        Add("AddDropdown", "Background", { Text = "Animated background", Values = Library.BackgroundNames })
-        for _, Name in Library.BackgroundNames do
-            for _, Info in Library.BackgroundColors[Name] or {} do
-                table.insert(BackgroundRows, { Background = Name, Label = Color(Info[1], Info[2]) })
-            end
-        end
-        RefreshBackgroundRows()
+        if not Library.HasBackgroundSettings or Count > 1 then Library:AddBackgroundSettings(Groupbox, Prefix) end
         Add("AddToggle", "GradientText", { Text = "Gradient text" })
         Add("AddToggle", "GradientOutline", { Text = "Gradient outlines" })
         Color("TextA", "Text color 1")
         Color("TextB", "Text color 2")
         Color("OutlineA", "Outline color 1")
         Color("OutlineB", "Outline color 2")
-        Color("BackgroundA", "Background color 1")
-        Color("BackgroundB", "Background color 2")
         Add("AddToggle", "TabAnimation", { Text = "Tab switch animation" })
         Groupbox:AddDivider()
         Add("AddDropdown", "Outline", { Text = "Animated outline", Values = { "None", "Zap", "Sweep" } })
