@@ -4657,6 +4657,11 @@ do
             end
         end
         function Light.Place(X, Y, Size)
+            --// Frames don't clip to the rounded corners, so shrink instead of shining past them
+            local Cut = Library.CornerRadius * 0.3
+            local Area = Parent.AbsoluteSize / Library.DPIScale
+            local DX, DY = math.min(X, Area.X - X) - Cut, math.min(Y, Area.Y - Y) - Cut
+            Size = math.min(Size, math.max(math.sqrt(DX * DX + DY * DY) * 2.5, 8))
             Holder.Position = UDim2.fromOffset(X, Y)
             Holder.Size = UDim2.fromOffset(Size, Size)
         end
@@ -4927,12 +4932,15 @@ do
             Cuts[Index] = Make("Frame", Sun, { AnchorPoint = Vector2.new(0, 0.5) })
         end
         local Ground = Make("Frame", Layer, { Position = UDim2.fromScale(0, Horizon), Size = UDim2.fromScale(1, 1 - Horizon), ClipsDescendants = true })
+        local GroundCorner = Make("UICorner", Ground)
         local Spokes, Rows = {}, {}
         for Index = 1, 19 do Spokes[Index] = Line(Ground, 0.35) end
         for Index = 1, 11 do Rows[Index] = Make("Frame", Ground, { AnchorPoint = Vector2.new(0, 0.5) }) end
         local Edge = Make("Frame", Layer, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, Horizon), Size = UDim2.new(1, 0, 0, 2) })
         return function(Clock, _, Width, Height)
             local Depth, Size = Height * (1 - Horizon), Height * 0.5
+            local Radius = Library.CornerRadius
+            GroundCorner.CornerRadius = UDim.new(0, Radius)
             Twinkle(Clock, Width, Height)
             Halo.Place(Width * 0.5, Height * (Horizon - 0.14), Size * (1.75 + 0.05 * math.sin(Clock * 1.1)))
             Sun.Size = UDim2.fromOffset(Size, Size)
@@ -4948,8 +4956,11 @@ do
             end
             for Index, Object in Rows do
                 local Step = (Index - 1 + Clock * 0.55 % 1) / #Rows
-                Object.Position = UDim2.fromOffset(0, Depth * Step ^ 2.3)
-                Object.Size = UDim2.new(1, 0, 0, 1 + 1.5 * Step)
+                local Y = Depth * Step ^ 2.3
+                local Over = math.max(Radius - (Depth - Y), 0)
+                local Inset = Radius - math.sqrt(math.max(Radius * Radius - Over * Over, 0))
+                Object.Position = UDim2.fromOffset(Inset, Y)
+                Object.Size = UDim2.new(1, -2 * Inset, 0, 1 + 1.5 * Step)
                 Object.BackgroundTransparency = 0.75 - 0.55 * Step
             end
         end, function(A, B, Base)
@@ -4997,7 +5008,7 @@ do
                 if (Column.Y * Height) - Row * Length > Height then
                     Column.Y, Column.Speed = Rng:NextNumber(-0.25, 0), Rng:NextNumber(0.12, 0.34)
                 end
-                local X, Y = (Index - 0.5) / Count * Width, math.floor(Column.Y * Height / Row) * Row
+                local X, Y = 10 + (Index - 0.5) / Count * (Width - 20), math.floor(Column.Y * Height / Row) * Row
                 Column.Label.Position = UDim2.fromOffset(X, Y)
                 Column.Head.Position = UDim2.fromOffset(X, Y + Row)
                 if Clock > Column.Next then
@@ -5033,7 +5044,7 @@ do
         local DirectionX, DirectionY = -0.86, 0.51
         return function(Clock, Delta, Width, Height)
             Twinkle(Clock, Width, Height)
-            Moonlight.Place(Width * 0.85, Height * 0.1, Height * 1.3)
+            Moonlight.Place(Width * 0.74, Height * 0.16, Height * 1.1)
             for _, Meteor in List do
                 Meteor.Wait -= Delta
                 local Shown = Meteor.Wait <= 0
@@ -5083,10 +5094,11 @@ do
     end
 
     function Library:SetupBackground(MainFrame)
-        --// A CanvasGroup also clips to the rounded corners, a plain frame would let the drawing poke out
-        local Layer = New("CanvasGroup", {
+        --// Plain frames on purpose: a CanvasGroup can come out blurry or not at all on low graphics settings
+        local Layer = New("Frame", {
             Name = "FxBackground",
             BackgroundColor3 = "WhiteColor",
+            ClipsDescendants = true,
             Size = UDim2.fromScale(1, 1),
             Visible = false,
             ZIndex = 0,
@@ -5102,13 +5114,21 @@ do
             if Stage then Stage:Destroy() end
             Active, Stage, Update, Paint, Tint, Painted = Name, nil, nil, nil, 0.3, nil
             if not Backgrounds[Name] then return end -- unknown name: just the gradient
-            Stage = Make("Frame", Layer, { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) })
-            Update, Paint, Tint = Backgrounds[Name](Stage)
+            Stage = Make("Frame", Layer, { BackgroundTransparency = 1, ClipsDescendants = true, Size = UDim2.fromScale(1, 1) })
+            local Built, Draw, Colors, Strength = pcall(Backgrounds[Name], Stage)
+            if not Built then
+                warn("[OblivionUI] Background " .. Name .. " failed: " .. tostring(Draw))
+                return
+            end
+            Update, Paint, Tint = Draw, Colors, Strength
         end
 
         Library:GiveSignal(RunService.RenderStepped:Connect(function(Delta)
             local Fx = Library.Fx
-            local Wanted = Fx.Background ~= "None" and not Library.FxScene
+            local Wanted = Fx.Background ~= "None"
+            --// A background that was picked wins over the backdrop of a seasonal theme
+            local Scene = Library.FxScene and MainFrame:FindFirstChild("FxScene")
+            if Scene then Scene.Visible = not Wanted end
             Layer.Visible = Wanted and MainFrame.Visible
             if not Wanted then
                 if Active then Build(nil) end
@@ -5129,13 +5149,13 @@ do
             if Key ~= Painted then
                 Painted = Key
                 Gradient.Color = ColorSequence.new({
-                    ColorSequenceKeypoint.new(0, Base:Lerp(A, Tint)),
+                    ColorSequenceKeypoint.new(0, Base:Lerp(A, Tint * 1.5)),
                     ColorSequenceKeypoint.new(0.5, Base),
-                    ColorSequenceKeypoint.new(1, Base:Lerp(B, Tint)),
+                    ColorSequenceKeypoint.new(1, Base:Lerp(B, Tint * 1.5)),
                 })
                 if Paint then Paint(A, B, Base) end
             end
-            Layer.GroupTransparency = Fx.Glass and Fx.GlassLevel / 15 * 0.85 or 0
+            Layer.BackgroundTransparency = Fx.Glass and Fx.GlassLevel / 15 * 0.85 or 0
 
             local Size = Layer.AbsoluteSize / Library.DPIScale
             if Update and Size.X > 1 and Size.Y > 1 then Update(Clock, Step, Size.X, Size.Y) end
