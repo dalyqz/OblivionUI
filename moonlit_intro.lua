@@ -5,7 +5,8 @@ local MoonlitIntro = { playing = false }
 
 -- Constants.
 local PACK_FILE = "moonlit_intro.pack"
-local PACK_URL = "https://raw.githubusercontent.com/dalyqz/OblivionUI/main/" .. PACK_FILE
+local REPO_URL = "https://raw.githubusercontent.com/dalyqz/OblivionUI/main/"
+local PACK_URL = REPO_URL .. PACK_FILE
 local PACK_MAGIC = "MOONLIT4"
 local CACHE_FOLDER = "Moonlit/intro_v4"
 local FOCAL = 869.04
@@ -16,6 +17,8 @@ local READY_TIMEOUT = 12
 local MAX_STEP = 1 / 24
 local LOAD_TIMEOUT = 20
 local STALL_TIMEOUT = 8
+local MUSIC_TIMEOUT = 15
+local MUSIC_FOLDER = "Moonlit/music"
 local DOUBLE_CLICK_TIME = 0.4
 local DOUBLE_CLICK_RANGE = 45
 
@@ -691,27 +694,69 @@ local function createScene(root, manifest)
 	return scene
 end
 
----Play the music Moonlit asked for. The intro also runs fine without it.
+local function isAudio(data)
+	local first, second = data:byte(1, 2)
+	return data:sub(1, 3) == "ID3" or data:sub(1, 4) == "OggS" or (first == 255 and second ~= nil and second >= 224)
+end
+
+---Find the song: the workspace folder, then the copy from an earlier run, then the repo.
+---@param file string
+---@return string?, string?
+local function getMusicPath(file)
+	if isfile(file) then
+		return file
+	end
+	local name = file:match("[^/\\]+$") or file
+	local cached = MUSIC_FOLDER .. "/" .. name
+	if isfile(cached) then
+		return cached
+	end
+
+	local response = request({ Url = REPO_URL .. httpService:UrlEncode(name) .. "?v=" .. os.time(), Method = "GET" })
+	if response.StatusCode ~= 200 or not isAudio(response.Body) then
+		return nil, name .. " is not in the repo or the workspace folder (HTTP " .. tostring(response.StatusCode) .. ")"
+	end
+	for _, folder in ipairs({ "Moonlit", MUSIC_FOLDER }) do
+		if not isfolder(folder) then
+			makefolder(folder)
+		end
+	end
+	writefile(cached, response.Body)
+	return cached
+end
+
+---Get the music Moonlit asked for ready in the background. The intro also runs fine without it.
 ---@param options table
----@return Sound?
-local function playMusic(options)
+---@return table
+local function prepareMusic(options)
+	local music = { done = false, sound = nil }
 	local file = options.Music
 	if type(file) ~= "string" or file == "" then
-		return nil
+		music.done = true
+		return music
 	end
-	if not isfile(file) then
-		warn("[Moonlit intro] No music: " .. file .. " is not in the workspace folder")
-		return nil
-	end
-	local success, sound = pcall(function()
-		return create("Sound", game:GetService("SoundService"), { Name = "MoonlitIntroMusic", SoundId = getcustomasset(file), Volume = options.MusicVolume or 1 })
+	task.spawn(function()
+		local success, reason = pcall(function()
+			local path, problem = getMusicPath(file)
+			if not path then
+				error(problem, 0)
+			end
+			if music.cancelled then
+				return
+			end
+			music.sound = create("Sound", game:GetService("SoundService"), { Name = "MoonlitIntroMusic", SoundId = getcustomasset(path), Volume = options.MusicVolume or 1 })
+			-- Loaded before the film starts, or the song would come in late.
+			local started = os.clock()
+			while not music.cancelled and not music.sound.IsLoaded and os.clock() - started < 5 do
+				task.wait()
+			end
+		end)
+		if not success then
+			warn("[Moonlit intro] No music: " .. tostring(reason))
+		end
+		music.done = true
 	end)
-	if not success then
-		warn("[Moonlit intro] No music: " .. tostring(sound))
-		return nil
-	end
-	sound:Play()
-	return sound
+	return music
 end
 
 ---Play the intro and yield until it is over or skipped.
@@ -724,7 +769,7 @@ function MoonlitIntro.play()
 
 	local options = getgenv and getgenv().MoonlitIntro
 	options = type(options) == "table" and options or {}
-	local connections, skipped, music = {}, false, nil
+	local connections, skipped, music = {}, false, prepareMusic(options)
 	local screenGui = create("ScreenGui", gethui and gethui() or playersService.LocalPlayer.PlayerGui, {
 		Name = "MoonlitIntro",
 		DisplayOrder = 2147483647,
@@ -784,8 +829,9 @@ function MoonlitIntro.play()
 
 	local function cleanUp()
 		options.Playing = false
-		if music then
-			music:Destroy()
+		music.cancelled = true
+		if music.sound then
+			music.sound:Destroy()
 		end
 		for _, connection in ipairs(connections) do
 			connection:Disconnect()
@@ -839,11 +885,17 @@ function MoonlitIntro.play()
 			task.wait()
 		end
 
+		while ready and not skipped and not music.done and os.clock() - waitedSince < MUSIC_TIMEOUT do
+			task.wait()
+		end
+
 		setHint(nil)
 		if ready and not skipped then
 			local t, lastMoved, step = 0, os.clock(), 1 / 60
 			options.Playing = true
-			music = playMusic(options)
+			if music.done and music.sound then
+				music.sound:Play()
+			end
 			while not skipped and t < manifest.tracks["end"] do
 				-- A late layer pauses the flight instead of leaving a hole.
 				local loaded = scene.load(t)
@@ -869,8 +921,8 @@ function MoonlitIntro.play()
 
 	-- To black, then reveal the game.
 	tween(hint, 0.3, { TextTransparency = 1 })
-	if music then
-		tween(music, skipped and 0.6 or 1.1, { Volume = 0 })
+	if music.sound then
+		tween(music.sound, skipped and 0.6 or 1.1, { Volume = 0 })
 	end
 	tween(cover, skipped and 0.3 or 0.6, { BackgroundTransparency = 0 }).Completed:Wait()
 	screen.Visible = false
