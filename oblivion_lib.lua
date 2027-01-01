@@ -5093,6 +5093,12 @@ do
         end, 0.2
     end
 
+    --// Black on black would be an empty menu, so the drawing never gets darker than this
+    local function Lift(Color)
+        local Hue, Saturation, Value = Color:ToHSV()
+        return Value >= 0.6 and Color or Color3.fromHSV(Hue, Value < 0.05 and 0 or Saturation, 0.6)
+    end
+
     function Library:SetupBackground(MainFrame)
         --// Plain frames on purpose: a CanvasGroup can come out blurry or not at all on low graphics settings
         local Layer = New("Frame", {
@@ -5153,7 +5159,7 @@ do
                     ColorSequenceKeypoint.new(0.5, Base),
                     ColorSequenceKeypoint.new(1, Base:Lerp(B, Tint * 1.5)),
                 })
-                if Paint then Paint(A, B, Base) end
+                if Paint then Paint(Lift(A), Lift(B), Base) end
             end
             Layer.BackgroundTransparency = Fx.Glass and Fx.GlassLevel / 15 * 0.85 or 0
 
