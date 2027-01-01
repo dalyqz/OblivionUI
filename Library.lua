@@ -8850,6 +8850,153 @@ do
         return Label
     end
 
+    --// AddButtonLabel: a label row with an inline clickable button between a prefix and a value,
+    --// e.g. "Friends: [button] name1, name2". Info: { Text (prefix), Value, ButtonText, Tooltip,
+    --// DisabledTooltip, Func/Callback, ButtonSize, Size, Visible, Idx }. Returns an object with
+    --// :SetText(value) / :SetPrefix(text) / :SetButtonText(t) / :SetVisible(v) / :Destroy(), plus
+    --// .Button, .PrefixLabel and .TextLabel (the value label).
+    function Funcs:AddButtonLabel(...)
+        if self.Destroyed then return nil end
+
+        local First = select(1, ...)
+        local Second = select(2, ...)
+        local Info
+        if typeof(First) == "table" then
+            Info = First
+        elseif typeof(Second) == "table" then
+            Info = Second
+            Info.Idx = Info.Idx or First
+        else
+            Info = { Text = First }
+        end
+        Info = Info or {}
+
+        local Groupbox = self
+        local Container = Groupbox.Container
+
+        local ButtonLabel = {
+            Connections = {},
+            Destroyed = false,
+            Text = Info.Text or "",
+            Value = Info.Value or "",
+            Type = "Label",
+            Parent = Groupbox,
+        }
+
+        local Holder = New("Frame", {
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, 0, 0, 20),
+            Visible = if typeof(Info.Visible) == "boolean" then Info.Visible else true,
+            Parent = Container,
+        })
+        New("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal,
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            Padding = UDim.new(0, 6),
+            Parent = Holder,
+        })
+
+        local Prefix = New("TextLabel", {
+            AutomaticSize = Enum.AutomaticSize.X,
+            BackgroundTransparency = 1,
+            Size = UDim2.new(0, 0, 1, 0),
+            Text = Info.Text or "",
+            RichText = true,
+            TextColor3 = "FontColor",
+            TextSize = Info.Size or 14,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            LayoutOrder = 1,
+            Parent = Holder,
+        })
+
+        local Button = New("TextButton", {
+            Active = true,
+            AutoButtonColor = true,
+            BackgroundColor3 = "MainColor",
+            Size = UDim2.fromOffset(Info.ButtonSize or 16, 16),
+            Text = Info.ButtonText or "",
+            TextColor3 = "FontColor",
+            TextSize = 14,
+            LayoutOrder = 2,
+            Parent = Holder,
+        })
+        New("UIStroke", { Color = "OutlineColor", Transparency = 0, Parent = Button })
+        table.insert(Library.Corners, New("UICorner", {
+            CornerRadius = UDim.new(0, Library.CornerRadius / 2),
+            Parent = Button,
+        }))
+
+        local Value = New("TextLabel", {
+            AutomaticSize = Enum.AutomaticSize.X,
+            BackgroundTransparency = 1,
+            Size = UDim2.new(0, 0, 1, 0),
+            Text = Info.Value or "",
+            RichText = true,
+            TextColor3 = "FontColor",
+            TextSize = Info.Size or 14,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            LayoutOrder = 3,
+            Parent = Holder,
+        })
+
+        if Info.Tooltip then
+            ButtonLabel.TooltipTable = Library:AddTooltip(Info.Tooltip, Info.DisabledTooltip, Button)
+        end
+
+        local Func = Info.Func or Info.Callback or function() end
+        table.insert(ButtonLabel.Connections, Button.MouseButton1Click:Connect(function()
+            Func(ButtonLabel)
+        end))
+
+        ButtonLabel.Holder = Holder
+        ButtonLabel.Button = Button
+        ButtonLabel.PrefixLabel = Prefix
+        ButtonLabel.TextLabel = Value
+        ButtonLabel.Container = Container
+
+        function ButtonLabel:SetText(Text)
+            ButtonLabel.Value = Text
+            Value.Text = Text
+            QueueResize(Groupbox)
+        end
+        function ButtonLabel:SetPrefix(Text)
+            ButtonLabel.Text = Text
+            Prefix.Text = Text
+            QueueResize(Groupbox)
+        end
+        function ButtonLabel:SetButtonText(Text)
+            Button.Text = Text
+        end
+        function ButtonLabel:SetVisible(Visible)
+            Holder.Visible = Visible
+            QueueResize(Groupbox)
+        end
+
+        table.insert(Groupbox.Elements, ButtonLabel)
+        if Info.Idx then Labels[Info.Idx] = ButtonLabel else table.insert(Labels, ButtonLabel) end
+
+        function ButtonLabel:Destroy()
+            ButtonLabel.Destroyed = true
+            for _, Connection in ButtonLabel.Connections do
+                Connection:Disconnect()
+            end
+            if Holder then Holder:Destroy() end
+            local ElemIdx = table.find(Groupbox.Elements, ButtonLabel)
+            if ElemIdx then table.remove(Groupbox.Elements, ElemIdx) end
+            if Info.Idx then
+                Labels[Info.Idx] = nil
+            else
+                local LblIdx = table.find(Labels, ButtonLabel)
+                if LblIdx then table.remove(Labels, LblIdx) end
+            end
+            QueueResize(Groupbox)
+        end
+
+        QueueResize(Groupbox)
+        return ButtonLabel
+    end
+
     function Funcs:AddButton(...)
         if self.Destroyed then return nil end
 
