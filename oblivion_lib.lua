@@ -4633,6 +4633,45 @@ do
         "None", "Aurora", "Waves", "Particles", "Starfield", "Nebula", "Galaxy", "Synthwave", "Digital rain", "Meteors", "Fireflies",
     }
 
+    --// Colors that belong to one background. AddExtrasSettings shows a picker for each while it is selected.
+    Library.BackgroundColors = {
+        Galaxy = {
+            { "GalaxyCore", "Galaxy core", Color3.fromRGB(255, 214, 165) },
+            { "GalaxyDisc", "Galaxy inner disc", Color3.fromRGB(200, 140, 235) },
+            { "GalaxyArms", "Galaxy arms", Color3.fromRGB(135, 170, 245) },
+        },
+        Waves = {
+            { "WavesA", "Left half", Color3.fromRGB(80, 130, 255) },
+            { "WavesB", "Right half", Color3.fromRGB(185, 80, 255) },
+        },
+        Particles = {
+            { "ParticlesA", "Particle color 1", Color3.fromRGB(80, 140, 255) },
+            { "ParticlesB", "Particle color 2", Color3.fromRGB(185, 90, 255) },
+            { "ParticlesCursor", "Cursor line color", Color3.fromRGB(80, 140, 255) },
+        },
+        Synthwave = {
+            { "SynthSunA", "Sun top", Color3.fromRGB(255, 205, 110) },
+            { "SynthSunB", "Sun bottom", Color3.fromRGB(255, 60, 160) },
+            { "SynthGrid", "Floor lines", Color3.fromRGB(150, 90, 255) },
+        },
+        ["Digital rain"] = {
+            { "RainA", "Digits left", Color3.fromRGB(60, 110, 255) },
+            { "RainB", "Digits right", Color3.fromRGB(170, 70, 255) },
+            { "RainHead", "Front digit", Color3.fromRGB(240, 240, 255) },
+        },
+        Meteors = {
+            { "MeteorsA", "Meteor color 1", Color3.fromRGB(130, 180, 255) },
+            { "MeteorsB", "Meteor color 2", Color3.fromRGB(205, 140, 255) },
+        },
+        Fireflies = {
+            { "FirefliesA", "Firefly color 1", Color3.fromRGB(110, 160, 255) },
+            { "FirefliesB", "Firefly color 2", Color3.fromRGB(195, 110, 255) },
+        },
+    }
+    for _, Colors in Library.BackgroundColors do
+        for _, Info in Colors do Library.Fx[Info[1]] = Info[3] end
+    end
+
     local function Decode(Text)
         local Native = base64decode or base64_decode or (crypt and (crypt.base64decode or crypt.base64_decode))
         if Native then
@@ -4729,6 +4768,8 @@ do
     local function Blend(...)
         local List = {}
         for _, Point in { ... } do table.insert(List, ColorSequenceKeypoint.new(Point[1], Point[2])) end
+        --// Roblox refuses a sequence that does not run all the way to 1
+        if List[#List].Time < 1 then table.insert(List, ColorSequenceKeypoint.new(1, List[#List].Value)) end
         return ColorSequence.new(List)
     end
 
@@ -4820,7 +4861,7 @@ do
         }
         for Index, Wave in List do
             Wave.Gui, Wave.Seed = Sheet(Layer, Wave.Name, 0.5), Index * 2.3
-            Wave.Colors = Make("UIGradient", Wave.Gui, { Rotation = 12 })
+            Wave.Colors = Make("UIGradient", Wave.Gui)
         end
         return function(Clock, _, Width, Height)
             Loop(Haze, Clock * 4, 50, 480, 400)
@@ -4831,11 +4872,12 @@ do
                 Loop(Wave.Gui, 256 + Seed * 70 + Clock * Wave.Speed, (440 - Tall) * (0.5 + 0.5 * Sin(Clock * 0.21 + Seed * 2)), Across, Tall, Wave.Flip)
                 Wave.Gui.ImageTransparency = 1 - Wave.Power * (0.85 + 0.15 * Sin(Clock * 0.5 + Seed))
             end
-        end, function(A, B)
+        end, function(A, B, _, Own)
             Haze.ImageColor3 = A:Lerp(B, 0.5)
+            local Left, Right = Own.WavesA, Own.WavesB
             for Index, Wave in List do
-                local Front = Index / #List
-                Wave.Colors.Color = Blend({ 0, A:Lerp(White, 0.45 * Front) }, { 0.5, A:Lerp(B, 0.5):Lerp(White, 0.5 * Front) }, { 1, B:Lerp(White, 0.3 * Front) })
+                local Light = 0.16 * Index / #List
+                Wave.Colors.Color = Blend({ 0, Left:Lerp(White, Light) }, { 0.3, Left:Lerp(White, Light) }, { 0.7, Right:Lerp(White, Light) }, { 1, Right:Lerp(White, Light) })
             end
         end, 0.18
     end
@@ -4847,11 +4889,15 @@ do
         for Index = 1, 9 do
             Blurs[Index] = { Gui = Sprite(Layer, "glow", 0.8), X = Rng:NextNumber(), Y = Rng:NextNumber(), Size = Rng:NextNumber(70, 190), Seed = Index * 1.3 }
         end
-        for Index = 1, 80 do Links[Index] = Sprite(Layer, "line", 1) end
+        for Index = 1, 80 do
+            local Object = Sprite(Layer, "line", 1)
+            Links[Index] = { Gui = Object, Colors = Make("UIGradient", Object) }
+        end
+        local Blends = {} -- every pair of colors a line can run between, 0 is the cursor
         for Index = 1, 42 do
             local Angle, Depth = Rng:NextNumber(0, 6.28), Rng:NextNumber(0.35, 1)
             Points[Index] = {
-                Gui = Sprite(Layer, "glow", 0), X = Rng:NextNumber(0.03, 0.97), Y = Rng:NextNumber(0.03, 0.97), Depth = Depth,
+                Gui = Sprite(Layer, "glow", 0), X = Rng:NextNumber(0.03, 0.97), Y = Rng:NextNumber(0.03, 0.97), Depth = Depth, Tone = Index % 2 + 1,
                 VX = Cos(Angle) * 20 * Depth, VY = Sin(Angle) * 20 * Depth, Seed = Rng:NextNumber(0, 6.28),
             }
             Points[Index].Gui.Rotation = 45 -- turned pictures move in fractions of a pixel, and the glow is round anyway
@@ -4876,12 +4922,16 @@ do
             end
 
             local Used = 0
-            local function Link(X1, Y1, X2, Y2, Range, Power)
+            local function Link(X1, Y1, X2, Y2, Range, Power, From, To)
                 local DX, DY = X2 - X1, Y2 - Y1
                 local Square = DX * DX + DY * DY
                 if Square > Range * Range or Square < 16 or Used >= #Links then return end
                 Used += 1
-                local Object, Distance = Links[Used], Sqrt(Square)
+                local Info, Distance = Links[Used], Sqrt(Square)
+                local Object, Pair = Info.Gui, Blends[From * 3 + To]
+                if Info.Pair ~= Pair then
+                    Info.Pair, Info.Colors.Color = Pair, Pair
+                end
                 Place(Object, (X1 + X2) / 2, (Y1 + Y2) / 2, Distance, 6)
                 Object.Rotation = math.deg(math.atan2(DY, DX))
                 Object.ImageTransparency = 1 - Power * Smooth(1.25 * (1 - Distance / Range))
@@ -4890,20 +4940,25 @@ do
             local MouseX, MouseY = (Mouse.X - Layer.AbsolutePosition.X) / Scale, (Mouse.Y - Layer.AbsolutePosition.Y) / Scale
             local Over = MouseX > 0 and MouseY > 0 and MouseX < Width and MouseY < Height
             for Index, Point in Points do
-                if Over then Link(MouseX, MouseY, Point.PX, Point.PY, 150, 0.9) end
+                if Over then Link(MouseX, MouseY, Point.PX, Point.PY, 150, 0.95, 0, Point.Tone) end
                 for Other = Index + 1, #Points do
                     local Friend = Points[Other]
                     if math.abs(Friend.Depth - Point.Depth) < 0.4 then
-                        Link(Point.PX, Point.PY, Friend.PX, Friend.PY, 118, 0.3 + 0.5 * math.min(Point.Depth, Friend.Depth))
+                        Link(Point.PX, Point.PY, Friend.PX, Friend.PY, 118, 0.35 + 0.5 * math.min(Point.Depth, Friend.Depth), Point.Tone, Friend.Tone)
                     end
                 end
             end
-            for Index = Used + 1, #Links do Links[Index].ImageTransparency = 1 end
-        end, function(A, B)
+            for Index = Used + 1, #Links do Links[Index].Gui.ImageTransparency = 1 end
+        end, function(A, B, _, Own)
             Haze.ImageColor3, Haze2.ImageColor3 = A, B
             for Index, Blur in Blurs do Blur.Gui.ImageColor3 = A:Lerp(B, Index / #Blurs):Lerp(White, 0.15) end
-            for Index, Point in Points do Point.Gui.ImageColor3 = A:Lerp(B, Index / #Points):Lerp(White, 0.35 + 0.4 * Point.Depth) end
-            for Index, Object in Links do Object.ImageColor3 = A:Lerp(B, Index / #Links):Lerp(White, 0.4) end
+            local Tones = { [0] = Own.ParticlesCursor, Own.ParticlesA, Own.ParticlesB }
+            for _, Point in Points do Point.Gui.ImageColor3 = Tones[Point.Tone]:Lerp(White, 0.3 * Point.Depth) end
+            for From = 0, 2 do
+                for To = 1, 2 do
+                    Blends[From * 3 + To] = Blend({ 0, Tones[From]:Lerp(White, 0.08) }, { 1, Tones[To]:Lerp(White, 0.08) })
+                end
+            end
         end, 0.14
     end
 
@@ -4993,7 +5048,7 @@ do
         local DrawSky, PaintSky = Sky(Layer, 0.1, 10)
         local Halo = Sprite(Layer, "glow", 0.72)
         local Disc, Arms, Shine = Sprite(Layer, "galaxy1"), Sprite(Layer, "galaxy2"), Sprite(Layer, "galaxy2")
-        local Core, Heart = Sprite(Layer, "glow", 0.45), Sprite(Layer, "glow", 0.2)
+        local Core, Heart = Sprite(Layer, "glow", 0.12), Sprite(Layer, "glow", 0.15)
         return function(Clock, _, Width, Height)
             DrawSky(Clock, Width, Height)
             local X, Y, Size = Width / 2, Height / 2, math.min(Width, Height)
@@ -5006,15 +5061,12 @@ do
             Place(Halo, X, Y, Size * 1.9)
             Place(Core, X, Y, Size * (0.42 + 0.012 * Sin(Clock * 0.9)))
             Place(Heart, X, Y, Size * (0.15 + 0.006 * Sin(Clock * 1.7)))
-        end, function(A, B)
+        end, function(A, B, _, Own)
             PaintSky(A)
             Halo.ImageColor3 = A:Lerp(B, 0.6)
-            Disc.ImageColor3 = B:Lerp(White, 0.5)
-            Arms.ImageColor3, Shine.ImageColor3 = A:Lerp(White, 0.4), A:Lerp(White, 0.75)
-            --// Old stars are warm, but only when there is color to begin with
-            local _, Saturation = B:ToHSV()
-            local Warm = White:Lerp(Color3.fromRGB(255, 214, 165), Saturation)
-            Core.ImageColor3, Heart.ImageColor3 = B:Lerp(Warm, 0.7), White:Lerp(Warm, 0.4)
+            Disc.ImageColor3 = Own.GalaxyDisc:Lerp(White, 0.12)
+            Arms.ImageColor3, Shine.ImageColor3 = Own.GalaxyArms, Own.GalaxyArms:Lerp(White, 0.5)
+            Core.ImageColor3, Heart.ImageColor3 = Own.GalaxyCore, Own.GalaxyCore:Lerp(White, 0.45)
         end, 0.08
     end
 
@@ -5030,7 +5082,7 @@ do
             AnchorPoint = Vector2.new(0, 1), BackgroundTransparency = 1, Image = Asset("ridge"),
             Position = UDim2.new(0, 0, Horizon, 1), Size = UDim2.fromScale(1, 0.2),
         })
-        local Ground = Make("Frame", Layer, { Position = UDim2.fromScale(0, Horizon), Size = UDim2.fromScale(1, 1 - Horizon) })
+        local Ground = Make("Frame", Layer, { BackgroundColor3 = Black, Position = UDim2.fromScale(0, Horizon), Size = UDim2.fromScale(1, 1 - Horizon) })
         table.insert(Library.Corners, Make("UICorner", Ground, { CornerRadius = UDim.new(0, Library.CornerRadius) }))
         local Grid, Rows = Sheet(Layer, "floor", 0.1, 1 - Horizon), {}
         for Index = 1, 15 do
@@ -5059,16 +5111,15 @@ do
                 View(Object, 0, 8 - (Want - At) * 48 / Tall, 16, 48)
                 Object.ImageTransparency = 1 - 0.9 * Smooth(Y / Depth * 5) * Smooth((Depth - Y) / 12)
             end
-        end, function(A, B, Base)
+        end, function(A, B, Base, Own)
             PaintSky(A)
-            local Hue, Saturation, Value = B:ToHSV()
-            local Hot = Color3.fromHSV((Hue + 0.08) % 1, Saturation, math.max(Value, 0.9))
-            Haze.ImageColor3, Bloom.ImageColor3 = B, B
-            SunColor.Color = Blend({ 0, A:Lerp(White, 0.75) }, { 0.45, B:Lerp(White, 0.35) }, { 0.8, Hot })
-            Hills.ImageColor3 = A:Lerp(White, 0.35)
+            Haze.ImageColor3, Bloom.ImageColor3 = B, Own.SynthSunB
+            --// The picture has room for the glow around the sun, the sun itself runs from 0.16 to 0.84
+            SunColor.Color = Blend({ 0, Own.SynthSunA }, { 0.2, Own.SynthSunA }, { 0.68, Own.SynthSunB }, { 1, Own.SynthSunB })
+            Hills.ImageColor3 = Own.SynthGrid:Lerp(White, 0.3)
             Ground.BackgroundColor3 = Base:Lerp(Black, 0.5)
-            Grid.ImageColor3, Edge.ImageColor3 = A:Lerp(B, 0.45):Lerp(White, 0.15), B:Lerp(White, 0.6)
-            for _, Object in Rows do Object.ImageColor3 = A:Lerp(B, 0.45):Lerp(White, 0.2) end
+            Grid.ImageColor3, Edge.ImageColor3 = Own.SynthGrid:Lerp(White, 0.08), Own.SynthSunB:Lerp(White, 0.5)
+            for _, Object in Rows do Object.ImageColor3 = Own.SynthGrid:Lerp(White, 0.15) end
         end, 0.16
     end
 
@@ -5103,11 +5154,11 @@ do
                 View(Column.Gui, Column.Column * 24, Floor(Column.Start * (42 - Cells)) * 24, 24, Cells * 24)
                 Column.Light.Offset = Vector2.new(0, Column.Head - 0.75)
             end
-        end, function(A, B)
+        end, function(A, B, _, Own)
             Haze.ImageColor3 = A:Lerp(B, 0.5)
             for _, Column in Columns do
-                local Color = A:Lerp(B, Column.Slot / Column.Count):Lerp(White, 0.12)
-                Column.Light.Color = Blend({ 0, Color }, { 0.69, Color }, { 0.725, Color:Lerp(White, 0.9) }, { 1, White })
+                local Color = Own.RainA:Lerp(Own.RainB, Column.Slot / (Column.Count - 1))
+                Column.Light.Color = Blend({ 0, Color }, { 0.69, Color }, { 0.725, Own.RainHead }, { 1, Own.RainHead })
             end
         end, 0.06
     end
@@ -5152,13 +5203,13 @@ do
                 end
                 Meteor.Trail.ImageTransparency, Meteor.Flash.ImageTransparency = 1 - Glow, 1 - Glow * 0.55
             end
-        end, function(A, B, Base)
+        end, function(A, B, Base, Own)
             PaintSky(A)
             Way.ImageColor3 = A:Lerp(B, 0.5):Lerp(White, 0.3)
             Back.ImageColor3, Front.ImageColor3 = Base:Lerp(Black, 0.4):Lerp(A, 0.12), Base:Lerp(Black, 0.7)
             for Index, Meteor in List do
-                local Color = A:Lerp(B, Index / #List)
-                Meteor.Trail.ImageColor3, Meteor.Flash.ImageColor3 = Color:Lerp(White, 0.65), Color:Lerp(White, 0.85)
+                local Color = Index % 2 == 1 and Own.MeteorsA or Own.MeteorsB
+                Meteor.Trail.ImageColor3, Meteor.Flash.ImageColor3 = Color:Lerp(White, 0.12), Color:Lerp(White, 0.55)
             end
         end, 0.12
     end
@@ -5200,14 +5251,14 @@ do
                 Place(Fly.Body, X * Width, Y * Height, Fly.Size * 0.3)
                 Fly.Halo.ImageTransparency, Fly.Body.ImageTransparency = 1 - 0.6 * Blink, 1 - Blink
             end
-        end, function(A, B, Base)
+        end, function(A, B, Base, Own)
             PaintSky(A)
             Moon.ImageColor3 = A:Lerp(White, 0.15)
             Back.ImageColor3, Front.ImageColor3 = Base:Lerp(Black, 0.3):Lerp(A, 0.16), Base:Lerp(Black, 0.75)
             Mist.ImageColor3, Mist2.ImageColor3 = A:Lerp(White, 0.1), A:Lerp(B, 0.5)
             for Index, Fly in List do
-                local Color = A:Lerp(B, Index % 7 / 6)
-                Fly.Halo.ImageColor3, Fly.Body.ImageColor3 = Color:Lerp(White, 0.25), Color:Lerp(White, 0.85)
+                local Color = Index % 2 == 1 and Own.FirefliesA or Own.FirefliesB
+                Fly.Halo.ImageColor3, Fly.Body.ImageColor3 = Color, Color:Lerp(White, 0.65)
             end
         end, 0.12
     end
@@ -5275,6 +5326,7 @@ do
 
             local Base, A, B = Library.Scheme.BackgroundColor, Fx.BackgroundA, Fx.BackgroundB
             local Key = Base:ToHex() .. A:ToHex() .. B:ToHex()
+            for _, Info in Library.BackgroundColors[Active] or {} do Key ..= Fx[Info[1]]:ToHex() end
             if Key ~= Painted then
                 Painted = Key
                 Gradient.Color = ColorSequence.new({
@@ -5282,7 +5334,11 @@ do
                     ColorSequenceKeypoint.new(0.5, Base),
                     ColorSequenceKeypoint.new(1, Base:Lerp(B, Tint * 1.5)),
                 })
-                if Paint then Paint(Lift(A), Lift(B), Base) end
+                if Paint then 
+                    --// One bad color must not stop the animation
+                    local Done, Reason = pcall(Paint, Lift(A), Lift(B), Base, Fx)
+                    if not Done then warn("[OblivionUI] Background " .. tostring(Active) .. " colors failed: " .. tostring(Reason)) end
+                end
             end
             Layer.BackgroundTransparency = Fx.Glass and Fx.GlassLevel / 15 * 0.85 or 0
 
@@ -6268,6 +6324,14 @@ do
     local Controls = {}
     local Syncing = false
     local Count = 0
+    local BackgroundRows = {} -- color pickers that belong to one background
+
+    local function RefreshBackgroundRows()
+        for _, Row in BackgroundRows do
+            local Shown = Row.Background == Library.Fx.Background
+            if Row.Label.Visible ~= Shown and not Row.Label.Destroyed then Row.Label:SetVisible(Shown) end
+        end
+    end
 
     function Library:SyncFxControls(Key)
         if Syncing then return end
@@ -6294,6 +6358,7 @@ do
         end
 
         Library.Fx[Key] = Value
+        if Key == "Background" then RefreshBackgroundRows() end
         if Key:sub(1, 8) == "Gradient" or Key:match("^Text[AB]$") or Key:match("^Outline[AB]$") then
             Library:RefreshGradients()
         elseif Key == "Glass" or Key == "GlassLevel" or Key == "Background" then
@@ -6318,7 +6383,8 @@ do
         end
 
         local function Color(Key, Text)
-            Groupbox:AddLabel(Text):AddColorPicker(Prefix .. Key, {
+            local Label = Groupbox:AddLabel(Text)
+            Label:AddColorPicker(Prefix .. Key, {
                 Default = Library.Fx[Key],
                 Callback = function(Value)
                     Changed(Key, Value)
@@ -6326,6 +6392,7 @@ do
             })
             Controls[Key] = Controls[Key] or {}
             table.insert(Controls[Key], Library.Options[Prefix .. Key])
+            return Label
         end
 
         Add("AddDropdown", "TabMode", { Text = "Tab bar position", Values = { "Left", "Top", "Floating" } })
@@ -6337,6 +6404,12 @@ do
         Add("AddSlider", "GlassLevel", { Text = "Glass level", Min = 0, Max = 15, Rounding = 0 })
         Add("AddToggle", "Blur", { Text = "Blur behind menu" })
         Add("AddDropdown", "Background", { Text = "Animated background", Values = Library.BackgroundNames })
+        for _, Name in Library.BackgroundNames do
+            for _, Info in Library.BackgroundColors[Name] or {} do
+                table.insert(BackgroundRows, { Background = Name, Label = Color(Info[1], Info[2]) })
+            end
+        end
+        RefreshBackgroundRows()
         Add("AddToggle", "GradientText", { Text = "Gradient text" })
         Add("AddToggle", "GradientOutline", { Text = "Gradient outlines" })
         Color("TextA", "Text color 1")
