@@ -1,11 +1,12 @@
 ---Moonlit intro (short). Run this file to play it, double click skips it.
 ---The pictures are taken from moonlit_intro_short.pack in the executor's workspace folder, or downloaded once from the repo.
----Moonlit can pass options in getgenv().MoonlitIntro: Music, MusicVolume and IsReady.
+---Moonlit can pass options in getgenv().MoonlitIntro: Music (true or false), MusicVolume and IsReady.
 local MoonlitIntro = { playing = false }
 
 -- Constants.
 local PACK_FILE = "moonlit_intro_short.pack"
 local REPO_URL = "https://raw.githubusercontent.com/dalyqz/OblivionUI/main/"
+local MUSIC_FILE = "Shadow_Wizard_Money_Gang_english_us.mp3"
 local PACK_URL = REPO_URL .. PACK_FILE
 local PACK_MAGIC = "MOONLIT4"
 local CACHE_FOLDER = "Moonlit/intro_short_v4"
@@ -730,7 +731,8 @@ end
 ---@return table
 local function prepareMusic(options)
 	local music = { done = false, sound = nil }
-	local file = options.Music
+	-- On means the song from the repo. A file name still works for a different song.
+	local file = options.Music == true and MUSIC_FILE or options.Music
 	if type(file) ~= "string" or file == "" then
 		music.done = true
 		return music
